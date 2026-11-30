@@ -37,6 +37,9 @@ const str=(v:unknown)=>typeof v==="string"?v:"";
 const isoDate=(s:unknown):s is string=>{if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const t=Date.parse(s+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().startsWith(s)&&t>Date.now()-DATE_WINDOW_MS&&t<Date.now()+2*FUTURE_SLACK_MS};
 // A timestamp from a phone whose clock runs ahead is clamped to now by stamp(), never rejected.
 const isoStamp=(s:unknown):s is string=>{if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}T/.test(s))return false;const t=Date.parse(s);return Number.isFinite(t)&&t>Date.now()-DATE_WINDOW_MS};
+// Live Game logs may legitimately contain events from a prior season. Keep the ISO
+// validation, but do not apply the one-year freshness window used for request stamps.
+const liveEventStamp=(s:unknown):s is string=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}T/.test(s)&&Number.isFinite(Date.parse(s));
 // Free text that reaches Postgres: control characters out, then a grapheme-safe cut.
 const cleanText=(v:unknown,max:number)=>Array.from(str(v).replace(/[\u0000-\u001f\u007f]/g,"").trim()).slice(0,max).join("");
 const stripNul=(v:unknown)=>JSON.parse(JSON.stringify(v).replace(/\\u0000/g,""));
@@ -303,7 +306,8 @@ Deno.serve(async req=>{
   const allowedReset=(event:Record<string,unknown>)=>event.type==="RESET_SCORE"||event.type==="RESET_ROSTER";
   for(const value of incoming.events){
    const event=asRecord(value),eventId=str(event.id),type=str(event.type),recordedAt=str(event.recordedAt);
-   if(!uuid.test(eventId)||!isoStamp(recordedAt))return fail("Invalid Live Game event");
+   if(!uuid.test(eventId))return fail(`Invalid Live Game event ID at event ${cleanEvents.length+1}`);
+   if(!liveEventStamp(recordedAt))return fail(`Invalid Live Game event timestamp at event ${cleanEvents.length+1}`);
    if(allowedReset(event)){
     if(event.source!=="live-game")return fail("Invalid Live Game reset event");
     const reset:Record<string,unknown>={id:eventId,type,source:"live-game",label:cleanText(event.label,80),recordedAt:stamp(recordedAt)};
@@ -312,7 +316,7 @@ Deno.serve(async req=>{
      if(!Number.isInteger(before.pt)||!Number.isInteger(before.opponent)||Number(before.pt)<0||Number(before.opponent)<0||Number(before.pt)>999||Number(before.opponent)>999)return fail("Invalid score reset");
      reset.scoreBefore={pt:Number(before.pt),opponent:Number(before.opponent)};
     }else{
-     const previous=asRecord(event.lineupsBefore),validIds=(value:unknown)=>Array.isArray(value)&&value.length===5&&value.every(id=>id===""||typeof id==="string"&&(/^opponent-[0-9a-f-]{36}$/i.test(id)||uuid.test(id)));
+     const previous=asRecord(event.lineupsBefore),validIds=(value:unknown)=>Array.isArray(value)&&(value.length===5||value.length===10)&&value.every(id=>id===""||typeof id==="string"&&(/^opponent-[0-9a-f-]{36}$/i.test(id)||uuid.test(id)));
      if(!validIds(previous.pt)||!validIds(previous.opponent))return fail("Invalid roster reset");
      reset.lineupsBefore={pt:previous.pt,opponent:previous.opponent};
      if(event.activeBefore&&typeof event.activeBefore==="object")reset.activeBefore=asRecord(event.activeBefore);
@@ -320,7 +324,11 @@ Deno.serve(async req=>{
     cleanEvents.push(reset);continue;
    }
    const team=str(event.team),playerId=str(event.playerId);
-   if(!eventTypes.has(type)||!uuid.test(playerId)||!['pt','opponent'].includes(team)||!courtPoint(event.x,event.y))return fail("Invalid Live Game event");
+   if(!eventTypes.has(type))return fail(`Unsupported Live Game event type at event ${cleanEvents.length+1}`);
+   if(!['pt','opponent'].includes(team))return fail(`Invalid Live Game team at event ${cleanEvents.length+1}`);
+   const validPlayerId=team==="pt"?uuid.test(playerId):/^opponent-[0-9a-f-]{36}$/i.test(playerId);
+   if(!validPlayerId)return fail(`Invalid Live Game player ID at event ${cleanEvents.length+1}`);
+   if(!courtPoint(event.x,event.y))return fail(`Invalid Live Game court location at event ${cleanEvents.length+1}`);
    if(team==="pt")parkPlayerIds.add(playerId);else if(!opponentIds.has(playerId))return fail("Unknown opponent player");
    const cleanEvent:Record<string,unknown>={id:eventId,playerId,team,type,label:cleanText(event.label,80),x:event.x,y:event.y,recordedAt:stamp(recordedAt),source:"live-game"};
    if(typeof event.playerName==="string")cleanEvent.playerName=cleanText(event.playerName,100);
@@ -338,7 +346,7 @@ Deno.serve(async req=>{
   if(knownPlayers.size!==parkPlayerIds.size)return fail("Unknown player",403);
   const rosterIds=new Set([...knownPlayers,...opponentIds]);
   const cleanLineups=(value:unknown)=>{
-   const source=asRecord(value),lineup=(key:string)=>Array.isArray(source[key])&&source[key].length===5&&source[key].every(id=>id===""||typeof id==="string"&&rosterIds.has(id))?source[key] as string[]:null;
+   const source=asRecord(value),lineup=(key:string)=>Array.isArray(source[key])&&(source[key].length===5||source[key].length===10)&&source[key].every(id=>id===""||typeof id==="string"&&rosterIds.has(id))?source[key] as string[]:null;
    const pt=lineup("pt"),opponent=lineup("opponent");return pt&&opponent?{pt,opponent}:null;
   };
   const lineups=incoming.liveLineups===undefined?(existing?.liveLineups===undefined?undefined:cleanLineups(existing.liveLineups)):cleanLineups(incoming.liveLineups);
@@ -347,7 +355,7 @@ Deno.serve(async req=>{
   if(incoming.liveActive===null)liveActive=null;
   else if(incoming.liveActive!==undefined){
    const active=asRecord(incoming.liveActive),team=str(active.team),slot=active.slot,playerId=str(active.playerId),selected=team==="pt"?(lineups as {pt:string[];opponent:string[]}|undefined)?.pt:(lineups as {pt:string[];opponent:string[]}|undefined)?.opponent;
-   if(!['pt','opponent'].includes(team)||!Number.isInteger(slot)||Number(slot)<0||Number(slot)>4||!rosterIds.has(playerId)||selected?.[Number(slot)]!==playerId)return fail("Invalid active player");
+   if(!['pt','opponent'].includes(team)||!Number.isInteger(slot)||Number(slot)<0||Number(slot)>=(selected?.length||5)||!rosterIds.has(playerId)||selected?.[Number(slot)]!==playerId)return fail("Invalid active player");
    liveActive={team,slot:Number(slot),playerId};
   }
   const scoreValue=(key:string,fallback:unknown)=>{const value=incoming[key]===undefined?fallback:incoming[key];return Number.isInteger(value)&&Number(value)>=0&&Number(value)<=999?Number(value):null};
