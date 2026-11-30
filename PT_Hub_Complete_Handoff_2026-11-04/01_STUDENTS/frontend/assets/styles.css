@@ -372,7 +372,6 @@ main>section>h2:first-child,#coach>h2:first-child{margin-top:0!important}
 .profile-game-detail>p{font-size:11px;margin:0 0 8px}
 .profile-game-stat-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
 .profile-game-stat-row{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));min-width:949px;gap:5px}
-.profile-game-stat-row.per-minute{grid-template-columns:repeat(10,minmax(0,1fr));min-width:730px}
 .profile-situation-stat-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .profile-situation-stat-row .profile-game-stat{padding:14px 8px}
 .profile-situation-stat-row .profile-game-stat small{font-size:12px;white-space:normal}
@@ -384,7 +383,7 @@ main>section>h2:first-child,#coach>h2:first-child{margin-top:0!important}
 @media(max-width:760px){.profile-stats-toggle{width:100%}.profile-stats-toggle button{flex:1}.profile-situation-stat-row{gap:5px}.profile-situation-stat-row .profile-game-stat{padding:10px 4px}.profile-situation-stat-row .profile-game-stat small{font-size:10px}}
 @media(min-width:761px) and (max-width:1180px){
  .profile-game-stats{padding:12px 10px}
- .profile-game-stat-row,.profile-game-stat-row.per-minute{min-width:0;gap:3px}
+ .profile-game-stat-row{min-width:0;gap:3px}
  .profile-game-stat{padding:8px 1px}
  .profile-game-stat small{font-size:9px;letter-spacing:0}
  .profile-game-stat strong{font-size:15px}
@@ -615,7 +614,7 @@ body:not([data-page="live-game"]) .profile-data th,body:not([data-page="live-gam
  #liveStatButtons button{font-size:12px;line-height:1.2;padding:8px 5px;min-height:46px!important;background:linear-gradient(#364756,#1c2935);border-color:#516274}
  #liveStatButtons .live-make{background:linear-gradient(#0c9d58,#086337);border-color:#23b875}
  #liveStatButtons .live-miss{background:linear-gradient(#e63045,#a10b2b);border-color:#fa6475}
- #liveStatButtons [data-live-stat="FOUL"],#liveStatButtons [data-live-stat="FAST_TWO"]{grid-column:span 2}
+ #liveStatButtons [data-live-stat="FOUL"],#liveStatButtons [data-live-stat="FAST_TWO"],#liveStatButtons [data-live-stat="FAST_THREE"]{grid-column:span 2}
  .live-last-entry{min-height:20px;display:block}
  .live-last-entry p{font-size:11px}
  #liveScoreFooter{grid-column:1/-1;grid-row:2;display:flex;flex-wrap:wrap;gap:18px;justify-content:flex-start;align-items:center;padding:12px 16px;border:1px solid #4c5868;border-radius:12px;background:#121c25;min-height:72px}

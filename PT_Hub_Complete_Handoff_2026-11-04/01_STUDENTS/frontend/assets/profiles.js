@@ -42,6 +42,7 @@ const courtThreeZoneIds=new Set(['cornerLeft','cornerRight','wingLeft','wingRigh
 function courtShotTypeMatchesZone(type,zone){
  if(/^THREE_[MX]$/.test(type))return courtThreeZoneIds.has(zone);
  if(/^TWO_[MX]$/.test(type)||type==='FAST_TWO')return !courtThreeZoneIds.has(zone);
+ if(type==='FAST_THREE')return courtThreeZoneIds.has(zone);
  return true;
 }
 function profileZone(shot){
@@ -252,37 +253,32 @@ function profileSituationStats(playerId,allDates=profileAllDates){
  return {values:totals.get(playerId)||{drb:0,orb:0,to:0},hasRecords:totals.has(playerId)};
 }
 function renderProfileGameStats(playerId){
- const totalsNode=$('profileGameTotals'),rateNode=$('profileGamePerMinute');
- if(!totalsNode||!rateNode)return;
+ const totalsNode=$('profileGameTotals');
+ if(!totalsNode)return;
  if($('profileStatsSituation')){
   const situation=profileStatsSource==='situation';
   $('profileStatsLive').setAttribute('aria-pressed',String(!situation));
   $('profileStatsSituation').setAttribute('aria-pressed',String(situation));
   $('profileGameStatsDescription').textContent=situation?'Game Situation defensive rebounds, offensive rebounds, and turnovers for the selected player and date range.':'Live Game totals for the selected player and date range.';
   $('profileGameTotalsHeading').textContent=situation?'Game Situation Totals':'Box Score Totals';
-  $('profileGamePerMinuteSection').hidden=situation;
   if(situation){
    const {values,hasRecords}=profileSituationStats(playerId);
    const labels=[['drb','Defensive Rebounds'],['orb','Offensive Rebounds'],['to','Turnovers']];
    totalsNode.innerHTML='<div class="profile-situation-stat-row">'+labels.map(([key,label])=>`<div class="profile-game-stat"><small>${label}</small><strong>${values[key]}</strong></div>`).join('')+'</div>'+(hasRecords?'':'<p class="muted profile-game-empty">No Game Situation DRB, ORB, or TO recorded for this selection.</p>');
-   rateNode.innerHTML='';
    return;
   }
  }
  const games=!profileIsTeam()&&!playerId?[]:profileGames(playerId);
  const {totals,hasGames}=profileGameStats(games,playerId);
  const stats=window.PTGameStatTotals.stats;
- const minutes=totals.get('min');
  const format=value=>value===null?'—':Number.isInteger(value)?String(value):Number(value.toFixed(1)).toString();
- const items=rate=>(rate?stats.filter(stat=>!['gp','gs','min'].includes(stat.key)):stats).map(stat=>{
-  const value=totals.get(stat.key),display=rate?(minutes>0&&value!==null?(value/minutes).toFixed(2):'—'):format(value);
-  const label=stat.label+(rate?' per minute':'');
-  return `<div class="profile-game-stat" title="${esc(label)}"><small>${esc(stat.short)}${rate?'/MIN':''}</small><strong>${display}</strong></div>`;
+ const items=stats.map(stat=>{
+  const value=totals.get(stat.key);
+  return `<div class="profile-game-stat" title="${esc(stat.label)}"><small>${esc(stat.short)}</small><strong>${format(value)}</strong></div>`;
  }).join('');
  const note=!hasGames?'<p class="muted profile-game-empty">No Live Game stats recorded for this date range.</p>':'<p class="muted profile-game-note">— means this stat was not recorded.</p>';
- totalsNode.innerHTML=`<div class="profile-game-stat-shell"><div class="profile-game-stat-scroll"><div class="profile-game-stat-row">${items(false)}</div></div></div>${note}`;
- rateNode.innerHTML=`<div class="profile-game-stat-shell"><div class="profile-game-stat-scroll"><div class="profile-game-stat-row per-minute">${items(true)}</div></div></div>${minutes>0?note:'<p class="muted profile-game-note">Per-minute stats need recorded playing time.</p>'}`;
- watchStatScroll(totalsNode);watchStatScroll(rateNode);
+ totalsNode.innerHTML=`<div class="profile-game-stat-shell"><div class="profile-game-stat-scroll"><div class="profile-game-stat-row">${items}</div></div></div>${note}`;
+ watchStatScroll(totalsNode);
 }
 // The right-edge fade on a stat strip disappears once the strip is scrolled to its end or does not scroll at all.
 function markStatScroll(scroll){
