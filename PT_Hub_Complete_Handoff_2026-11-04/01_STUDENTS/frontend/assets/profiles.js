@@ -419,6 +419,7 @@ function renderShootingTrend(){
  $('teamTrendSummary').textContent=metric==='psr'?`${owner} · ${source} · ${days[0].date} to ${days.at(-1).date} · ${totals.psrAttempts} rated attempts · PSR+ ${practiceShootingRating(totals.psrMakes,totals.expected,totals.psrAttempts).toFixed(1)}${unbenchmarked?' · '+unbenchmarked+' unrated attempts (no category average)':''}${undated?' · '+undated+' undated attempts excluded':''}`:`${owner} · ${source} · ${scope} · ${days[0].date} to ${days.at(-1).date} · ${totals.m}/${totals.a} made · ${pct(totals.m,totals.a)}${undated?' · '+undated+' undated attempts excluded':''}`;
  $('teamTrendTable').innerHTML=metric==='psr'?table(['Practice Date','Rated Attempts','Makes','Expected Makes','PSR+'],days.map(d=>`<tr><td>${d.date}</td><td>${d.psrAttempts}</td><td>${d.psrMakes}</td><td>${d.expected.toFixed(1)}</td><td>${value(d).toFixed(1)}</td></tr>`)):table(['Date','Attempts','Makes','Percentage'],days.map(d=>`<tr><td>${d.date}</td><td>${d.a}</td><td>${d.m}</td><td>${pct(d.m,d.a)}</td></tr>`));
 }
+const initializeProfileControls=()=>{
 if(document.getElementById('profiles')){
  const el=id=>document.getElementById(id);
  bindProfileStatsEditor();
@@ -431,3 +432,6 @@ if(document.getElementById('profiles')){
  el('oneDate').onclick=()=>{profileAllDates=false;renderProfile()};
  for(const id of ['courtStartDate','courtEndDate'])el(id).onchange=()=>{profileAllDates=false;renderProfile()};
 }
+};
+if(document.readyState==='loading'&&typeof document.addEventListener==='function')document.addEventListener('DOMContentLoaded',initializeProfileControls,{once:true});
+else initializeProfileControls();
