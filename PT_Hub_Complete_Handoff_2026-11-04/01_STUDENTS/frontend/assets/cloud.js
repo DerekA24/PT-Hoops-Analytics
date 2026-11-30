@@ -202,10 +202,16 @@
   }catch(e){failed=true;label('Game situation shots saved on this device. Cloud retry pending: '+e.message,true)}
   finally{situationSyncing=false;setTimeout(noticeChanges,failed?RETRY_MAX_MS:0)}
  }
- // Prefer the newest game edit. Event count alone cannot resolve an undo: an
- // intentionally emptied local event list must beat an older cloud snapshot.
- const pickGame=(local,remote)=>{const lu=Date.parse(local.updatedAt||'')||0,ru=Date.parse(remote.updatedAt||'')||0;if(lu!==ru)return lu>ru?local:remote;const le=Array.isArray(local.events)?local.events.length:0,re=Array.isArray(remote.events)?remote.events.length:0;return le>re?local:remote};
+ // Keep device-local lineup selection, union shared events by ID, and apply
+ // deletion tombstones so a stale snapshot cannot resurrect an undone event.
  const mergeById=(local,shared,pick=(a,b)=>b)=>{const merged=new Map(local.filter(x=>x?.id).map(x=>[x.id,x]));for(const item of shared)if(item?.id)merged.set(item.id,merged.has(item.id)?pick(merged.get(item.id),item):item);return [...merged.values()]};
+ const pickGame=(local,remote)=>{
+  const lu=Date.parse(local.updatedAt||'')||0,ru=Date.parse(remote.updatedAt||'')||0,le=Array.isArray(local.events)?local.events.length:0,re=Array.isArray(remote.events)?remote.events.length:0,preferLocal=lu>ru||lu===ru&&le>re,preferred=preferLocal?local:remote,secondary=preferLocal?remote:local;
+  const localDeleted=Array.isArray(local.deletedEventIds)?local.deletedEventIds:[],remoteDeleted=Array.isArray(remote.deletedEventIds)?remote.deletedEventIds:[],deletedEventIds=[...new Set([...localDeleted,...remoteDeleted])],deleted=new Set(deletedEventIds);
+  const events=mergeById(Array.isArray(local.events)?local.events:[],Array.isArray(remote.events)?remote.events:[]).filter(event=>!deleted.has(event.id)).sort((a,b)=>String(a.recordedAt||'').localeCompare(String(b.recordedAt||''))||String(a.id).localeCompare(String(b.id)));
+  const shared={updatedAt:remote.updatedAt||preferred.updatedAt,...(remote.teamScore!==undefined?{teamScore:remote.teamScore}:{}),...(remote.opponentScore!==undefined?{opponentScore:remote.opponentScore}:{}),...(remote.oppScore!==undefined?{oppScore:remote.oppScore}:{})};
+  return {...secondary,...preferred,...shared,liveLineups:local.liveLineups??preferred.liveLineups,liveActive:Object.prototype.hasOwnProperty.call(local,'liveActive')?local.liveActive:preferred.liveActive,liveCourtPoint:local.liveCourtPoint??preferred.liveCourtPoint,events,deletedEventIds};
+ };
  window.ptCloudMergeGames=(local,shared)=>mergeById(local,shared,pickGame);
  async function load(){
   lastLoadAt=Date.now();
@@ -326,8 +332,20 @@
    if(playerPage&&currentScope==='entry'&&addedPlayers)setTimeout(load,0);
    if(!lastError&&(!status.hidden||currentScope==='full'))label('Shared database connected · '+data.players.length+' athletes · '+data.shots.length+' shots'+(addedPlayers||addedShots||changedShots?' · refreshed':''));
    noticeChanges();
-  }catch{label('Shared data unavailable. Saving on this device and retrying.',true)}
+   return true;
+  }catch{label('Shared data unavailable. Saving on this device and retrying.',true);return false}
  }
+ window.ptCloudRefreshLiveGame=async scheduleId=>{
+  const loaded=await load();
+  const current=state.games.find(game=>game.scheduleId===scheduleId);
+  if(!current)return {synced:loaded,game:null};
+  window.ptCloudQueueLiveGameSave?.(current);
+  if(liveGameSyncTimer!==null){clearTimeout(liveGameSyncTimer);liveGameSyncTimer=null}
+  while(liveGameSyncBusy)await new Promise(resolve=>setTimeout(resolve,30));
+  while(queuedLiveGame){if(liveGameSyncTimer!==null)clearTimeout(liveGameSyncTimer);liveGameSyncTimer=null;if(!await syncLiveGame())return {synced:false,game:state.games.find(game=>game.scheduleId===scheduleId)||current};while(liveGameSyncBusy)await new Promise(resolve=>setTimeout(resolve,30))}
+  await load();
+  return {synced:true,game:state.games.find(game=>game.scheduleId===scheduleId)||current};
+ };
  async function syncSchedule(signature){
   if(scheduleSyncing){queuedScheduleSignature=signature;return}
   scheduleSyncing=true;
@@ -335,11 +353,15 @@
   finally{scheduleSyncing=false;const next=queuedScheduleSignature;queuedScheduleSignature='';if(next&&next!==cloudScheduleSignature)syncSchedule(next)}
  }
  async function syncLiveGame(){
-  if(liveGameSyncBusy||page!=='live-game.html'||!queuedLiveGame)return;
+  if(liveGameSyncBusy||page!=='live-game.html'||!queuedLiveGame)return false;
   liveGameSyncTimer=null;
   liveGameSyncBusy=true;const game=queuedLiveGame;queuedLiveGame=null;
-  try{await request('live_game_sync','POST',{game});liveGameRetryDelay=RETRY_BASE_MS;label('Live Game saved to Supabase')}
-  catch(e){if(!queuedLiveGame)queuedLiveGame=game;const message=/coach access required/i.test(e.message)?'The deployed Supabase function is outdated. Deploy the current pt-hub function; Live Game saves do not need coach access.':'Live Game saved on this device. Supabase retry pending: '+e.message;label(message,true);clearTimeout(liveGameSyncTimer);liveGameSyncTimer=setTimeout(syncLiveGame,liveGameRetryDelay);liveGameRetryDelay=Math.min(RETRY_MAX_MS,liveGameRetryDelay*2)}
+  try{
+   const result=await request('live_game_sync','POST',{game});liveGameRetryDelay=RETRY_BASE_MS;
+   if(result.game){const index=state.games.findIndex(item=>item.id===result.game.id||item.scheduleId===result.game.scheduleId);if(index>=0)state.games[index]=pickGame(state.games[index],result.game);else state.games.push(result.game);window.ptPersistState?.();window.renderLiveGame?.()}
+   label('Live Game saved to Supabase');return true
+  }
+  catch(e){if(!queuedLiveGame)queuedLiveGame=game;const message=/coach access required/i.test(e.message)?'The deployed Supabase function is outdated. Deploy the current pt-hub function; Live Game saves do not need coach access.':'Live Game saved on this device. Supabase retry pending: '+e.message;label(message,true);clearTimeout(liveGameSyncTimer);liveGameSyncTimer=setTimeout(syncLiveGame,liveGameRetryDelay);liveGameRetryDelay=Math.min(RETRY_MAX_MS,liveGameRetryDelay*2);return false}
   finally{liveGameSyncBusy=false;if(queuedLiveGame&&liveGameSyncTimer===null)liveGameSyncTimer=setTimeout(syncLiveGame,0)}
  }
  window.ptCloudQueueLiveGameSave=game=>{if(page!=='live-game.html'||!game?.scheduleId)return;try{queuedLiveGame=JSON.parse(JSON.stringify(game))}catch{return}clearTimeout(liveGameSyncTimer);liveGameSyncTimer=setTimeout(syncLiveGame,120)};

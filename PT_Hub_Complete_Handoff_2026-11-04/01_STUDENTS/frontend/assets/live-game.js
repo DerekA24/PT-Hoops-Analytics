@@ -55,6 +55,7 @@
   const player=roster(game,'opponent').find(item=>item.id===playerId);if(!player)return;
   const removed=(game.events||[]).filter(event=>event.team==='opponent'&&event.playerId===playerId),removedPoints=removed.reduce((total,event)=>total+points(event),0);
   if(removed.length&&!window.confirm(`Remove ${player.name} and delete ${removed.length} recorded ${removed.length===1?'event':'events'}? The opponent score will be reduced by ${removedPoints} point${removedPoints===1?'':'s'}.`))return;
+  game.deletedEventIds=[...new Set([...(game.deletedEventIds||[]),...removed.map(event=>event.id)])];
   game.events=(game.events||[]).filter(event=>!(event.team==='opponent'&&event.playerId===playerId));
   game.opponentPlayers=roster(game,'opponent').filter(item=>item.id!==playerId);
   if(Array.isArray(game.opponentPlayerStats))game.opponentPlayerStats=game.opponentPlayerStats.filter(row=>row.playerId!==playerId);
@@ -170,13 +171,17 @@
  $('liveUndo').onclick=()=>{
   const game=selectedEntry()?.game,last=game?.events?.at(-1);if(!last||last.source!==eventSource)return;
    if(situation&&resetActions.undo(game)){saveGame(game);return}
+   if(!situation)game.deletedEventIds=[...new Set([...(game.deletedEventIds||[]),last.id])];
    game.events.pop();
    if(situation){const shot=state.gameSituationShots.find(x=>x.id===last.id);if(shot)shot.undone=true;else state.gameSituationShots.push({id:last.id,playerId:last.playerId,date:game.date,type:last.type,x:last.x,y:last.y,recordedAt:last.recordedAt,undone:true});}
    game.teamScore=last.scoreBefore?.pt??Math.max(0,score(game,'pt')-(last.team==='opponent'?0:points(last)));game.opponentScore=last.scoreBefore?.opponent??Math.max(0,score(game,'opponent')-(last.team==='opponent'?points(last):0));game.oppScore=game.opponentScore;saveGame(game);
  };
- if($('liveGenerateReport'))$('liveGenerateReport').onclick=()=>{
+ if($('liveGenerateReport'))$('liveGenerateReport').onclick=async()=>{
   const entry=selectedEntry();if(!entry)return toast('Select a game before generating a report.');
-  const game={...(entry.schedule||{}),...(entry.game||{}),events:entry.game?.events||[],...(situation?{homeTeamName:'Red',opponentPlayers:state.players}:{} )};
+  const reportWindow=window.open('about:blank','_blank');
+  const reportScheduleId=entry.game?.scheduleId||entry.schedule?.id;
+  if(!situation&&reportScheduleId){const refreshedCloud=await window.ptCloudRefreshLiveGame?.(reportScheduleId);if(!refreshedCloud?.synced){reportWindow?.close();return toast('The shared game has not finished syncing. Wait for Supabase to save it, then generate the report again.')}}
+  const refreshed=selectedEntry()||entry,game={...(refreshed.schedule||{}),...(refreshed.game||{}),events:refreshed.game?.events||[],...(situation?{homeTeamName:'Red',opponentPlayers:state.players}:{} )};
   const id=uid(),snapshot={game,players:state.players,createdAt:new Date().toISOString()};
   try{
    // Keep a few report snapshots for reload/printing without changing game records.
@@ -187,8 +192,7 @@
    localStorage.setItem('pt-game-report-'+id,JSON.stringify(snapshot));
   }catch{return toast('Could not prepare the report. Free some browser storage and try again.');}
   const url='game-report.html?report='+encodeURIComponent(id);
-  const reportWindow=window.open(url,'_blank');
-  if(reportWindow)reportWindow.opener=null;else location.assign(url);
+  if(reportWindow){reportWindow.opener=null;reportWindow.location.replace(url)}else location.assign(url);
  };
  $('liveAddOpponent').onclick=()=>{if(situation||!selectedEntry())return;$('liveOpponentForm').reset();$('liveOpponentError').textContent='';renderOpponentRoster();$('liveOpponentDialog').showModal()};
  if($('liveOpponentRoster'))$('liveOpponentRoster').onclick=e=>{const button=e.target.closest('[data-remove-opponent]');if(button)removeOpponentPlayer(button.dataset.removeOpponent)};

@@ -361,24 +361,23 @@ Deno.serve(async req=>{
   const scoreValue=(key:string,fallback:unknown)=>{const value=incoming[key]===undefined?fallback:incoming[key];return Number.isInteger(value)&&Number(value)>=0&&Number(value)<=999?Number(value):null};
   const ptScore=scoreValue("teamScore",existing?.teamScore),opponentScore=scoreValue("opponentScore",incoming.oppScore===undefined?existing?.opponentScore??existing?.oppScore:incoming.oppScore);
   if(incoming.teamScore!==undefined&&ptScore===null||incoming.opponentScore!==undefined&&opponentScore===null||incoming.oppScore!==undefined&&opponentScore===null)return fail("Invalid Live Game score");
+  const deletedEventIds=Array.isArray(incoming.deletedEventIds)?incoming.deletedEventIds:[];
+  if(deletedEventIds.length>2000||deletedEventIds.some(id=>typeof id!=="string"||!uuid.test(id)))return fail("Invalid Live Game event deletion list");
   const updatedAt=isoStamp(incoming.updatedAt)?stamp(str(incoming.updatedAt)):new Date().toISOString();
-  if(existing&&(Date.parse(updatedAt)||0)<(Date.parse(str(existing.updatedAt))||0))return ok({ok:true,stale:true});
   const cleanGame:Record<string,unknown>={...existing,id:gameId,scheduleId,date:scheduled.date,opponent:scheduled.opponent,time:scheduled.time||"",location:scheduled.location||"Home",hudlUrl:scheduled.hudlUrl||"",events:cleanEvents,opponentPlayers,updatedAt};
   if(typeof incoming.played==="boolean")cleanGame.played=incoming.played;
   if(typeof incoming.final==="boolean")cleanGame.final=incoming.final;
   if(ptScore!==null)cleanGame.teamScore=ptScore;
   if(opponentScore!==null){cleanGame.opponentScore=opponentScore;cleanGame.oppScore=opponentScore}
+  cleanGame.deletedEventIds=[...new Set(deletedEventIds)];
   if(lineups)cleanGame.liveLineups=lineups;
   if(liveActive!==undefined)cleanGame.liveActive=liveActive;
   if(incoming.liveCourtPoint!==undefined){const point=asRecord(incoming.liveCourtPoint);if(!courtPoint(point.x,point.y))return fail("Invalid court location");cleanGame.liveCourtPoint={x:point.x,y:point.y}}
   if(scheduled.statsCategory==="game-situation")cleanGame.statsCategory="game-situation";
   if(scheduled.testOnly===true||existing?.testOnly===true)cleanGame.testOnly=true;
-  const index=games.findIndex(item=>item.scheduleId===scheduleId);
-  if(index>=0)games[index]=cleanGame;else games.push(cleanGame);
-  const nextPayload={...payload,schedule,games};
-  if(JSON.stringify(nextPayload).length>MAX_PAYLOAD_CHARS*5)return fail("Schedule is too large",413);
-  const {error:writeError}=await db.from("pt_schedule_records").upsert({id:SCHEDULE_RECORD_ID,payload:stripNul(nextPayload),updated_at:new Date().toISOString()},{onConflict:"id"});
-  return writeError?fail("Live Game could not be saved",500):ok({ok:true,game:cleanGame});
+  const {data:mergedGame,error:mergeError}=await db.rpc("pt_hub_merge_live_game",{p_game:stripNul(cleanGame)});
+  if(mergeError)return fail("Live Game could not be saved",500);
+  return ok({ok:true,game:mergedGame});
  }
  const denied=await verifyCoach(req,network,perDevice?device.toLowerCase():"");
  if(denied)return fail(denied.error,denied.status);
