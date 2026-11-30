@@ -380,6 +380,20 @@ main>section>h2:first-child,#coach>h2:first-child{margin-top:0!important}
 .profile-game-stat small{display:block;font-size:10px;font-weight:800;letter-spacing:.04em;white-space:nowrap}
 .profile-game-stat strong{display:block;margin-top:3px;font-size:17px;line-height:1.2}
 .profile-game-note,.profile-game-empty{font-size:11px;margin:8px 0 0}
+.profile-game-edit-list{margin-top:14px;border-top:1px solid #3e4b60;padding-top:12px}
+.profile-game-edit-list[hidden]{display:none!important}
+.profile-game-edit-list h4{font-size:12px;text-transform:uppercase;letter-spacing:.06em;margin:0 0 8px;color:#c7d3e2}
+.profile-game-edit-row{display:grid;grid-template-columns:minmax(125px,1fr) minmax(0,3fr) auto;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #344153}
+.profile-game-edit-row:first-of-type{border-top:0}
+.profile-game-edit-date{font-size:12px;font-weight:800}
+.profile-game-edit-summary{font-size:11px;color:#c7d3e2}
+.profile-game-edit-row button{padding:7px 10px;white-space:nowrap}
+.profile-edit-stats-dialog{width:min(620px,calc(100% - 24px))}
+.profile-edit-stats-dialog form>p{font-size:13px;line-height:1.5}
+.profile-edit-stats-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}
+.profile-edit-stats-fields label{display:grid;gap:5px;font-size:12px;font-weight:800}
+.profile-edit-stats-fields input{width:100%}
+@media(max-width:600px){.profile-game-edit-row{grid-template-columns:1fr auto;gap:5px}.profile-game-edit-summary{grid-column:1/-1;grid-row:2}.profile-game-edit-row button{grid-column:2;grid-row:1}.profile-edit-stats-fields{gap:8px}}
 @media(max-width:760px){.profile-stats-toggle{width:100%}.profile-stats-toggle button{flex:1}.profile-situation-stat-row{gap:5px}.profile-situation-stat-row .profile-game-stat{padding:10px 4px}.profile-situation-stat-row .profile-game-stat small{font-size:10px}}
 @media(min-width:761px) and (max-width:1180px){
  .profile-game-stats{padding:12px 10px}

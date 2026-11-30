@@ -211,7 +211,7 @@ Deno.serve(async req=>{
     const events=Array.isArray(game.events)?game.events.filter((event:Record<string,unknown>)=>event?.playerId===playerId&&event.team!=="opponent"):[];
     const starters=Array.isArray(game.starters)?game.starters.filter((id:unknown)=>id===playerId):[];
     if(!rows.length&&!events.length&&!starters.length)continue;
-    games.set(id,{id,scheduleId:game.scheduleId,opponent:game.opponent,date:game.date,played:game.played,final:game.final,statsCategory:game.statsCategory,statsImport:game.statsImport,playerStats:rows,events,starters});
+    games.set(id,{id,scheduleId:game.scheduleId,opponent:game.opponent,date:game.date,played:game.played,final:game.final,testOnly:game.testOnly===true,statsCategory:game.statsCategory,statsImport:game.statsImport,playerStats:rows,events,starters});
    }
   }
   return [...games.values()];
@@ -220,6 +220,30 @@ Deno.serve(async req=>{
  }
  if(!write)return fail("Unknown operation",404);
  const id=str(body.id);
+ if(req.method==="POST"&&action==="live_game_stats_patch"){
+  const denied=await verifyCoach(req,network,perDevice?device.toLowerCase():"");
+  if(denied)return fail(denied.error,denied.status);
+  const scheduleId=str(body.scheduleId),gameId=str(body.gameId),playerId=str(body.playerId),patch=asRecord(body.patch);
+  const editableStats=new Set(["pf","pts","orb","drb","ast","to","stl","blk","pitp","fbp"]);
+  if(!uuid.test(scheduleId)||!uuid.test(gameId)||!uuid.test(playerId)||!Object.keys(patch).length||Object.keys(patch).some(key=>!editableStats.has(key)))return fail("Invalid player game stats edit");
+  for(const value of Object.values(patch))if(value!==null&&(!Number.isInteger(value)||Number(value)<0||Number(value)>999))return fail("Player stats must be whole numbers from 0 to 999");
+  const {data:stored,error:readError}=await db.from("pt_schedule_records").select("payload").eq("id",SCHEDULE_RECORD_ID).maybeSingle();
+  if(readError)return fail("Live Game could not be loaded",500);
+  if(!stored?.payload||typeof stored.payload!=="object")return fail("Shared schedule is not configured",503);
+  const payload=asRecord(stored.payload),schedule=(Array.isArray(payload.schedule)?payload.schedule:[]).map(asRecord),games=(Array.isArray(payload.games)?payload.games:[]).map(asRecord);
+  if(!schedule.some(item=>item.id===scheduleId))return fail("Game is not on the shared schedule",404);
+  const game=games.find(item=>item.id===gameId&&item.scheduleId===scheduleId);
+  if(!game)return fail("Game record was not found",404);
+  if(game.testOnly===true||game.statsCategory==="game-situation")return fail("This game does not use Live Game player stats",400);
+  if(!(await activePlayers([playerId])).has(playerId))return fail("Unknown player",404);
+  const hasPlayerStats=(Array.isArray(game.playerStats)?game.playerStats:[]).some((row:Record<string,unknown>)=>row?.playerId===playerId);
+  const hasEvents=(Array.isArray(game.events)?game.events:[]).some((event:Record<string,unknown>)=>event?.playerId===playerId&&event.team!=="opponent");
+  const started=Array.isArray(game.starters)&&game.starters.includes(playerId);
+  if(!hasPlayerStats&&!hasEvents&&!started)return fail("Player is not recorded in this game",400);
+  const {data:updatedGame,error:updateError}=await db.rpc("pt_hub_patch_live_game_player_stats",{p_schedule_id:scheduleId,p_game_id:gameId,p_player_id:playerId,p_patch:patch});
+  if(updateError)return fail("Player stats could not be saved",500);
+  return ok({ok:true,game:updatedGame});
+ }
  // Courtside uploads arrive as batches: one request per device per flush instead of one per tap. The single-record forms stay for older cached pages.
  if(req.method==="POST"&&(action==="shots"||action==="shot")){
   const items=action==="shots"?batchItems(body.shots):[body];

@@ -252,6 +252,52 @@ function profileSituationStats(playerId,allDates=profileAllDates){
  const {totals}=window.PTGameSituationLeaderboardData(situationState,date=>allDates||dateInRange(date,'court'),excluded);
  return {values:totals.get(playerId)||{drb:0,orb:0,to:0},hasRecords:totals.has(playerId)};
 }
+const profileEditableStats=[['pf','PF · Personal Fouls'],['pts','PTS · Points'],['orb','ORB · Offensive Rebounds'],['drb','DRB · Defensive Rebounds'],['ast','AST · Assists'],['to','TO · Turnovers'],['stl','STL · Steals'],['blk','BLK · Blocks'],['pitp','PITP · Points in the Paint'],['fbp','FBP · Fast Break Points']];
+function renderPlayerGameEditor(playerId){
+ const list=$('profileGameEditList');if(!list)return;
+ if(profileStatsSource!=='live'||!playerId){list.hidden=true;list.innerHTML='';return}
+ list.hidden=false;
+ if(window.ptPlayerGameSnapshot?.playerId!==playerId){list.innerHTML='<h4>Edit Game by Game</h4><p class="muted profile-game-note">Loading shared Live Game stats…</p>';return}
+ const games=profileGames(playerId).filter(game=>game.testOnly!==true&&!profileIsSituationGame(game)&&(profileAllDates||dateInRange(game.date,'court'))).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+ if(!games.length){list.innerHTML='<h4>Edit Game Stats</h4><p class="muted profile-game-note">No Live Game box scores are available for this player in the selected date range.</p>';return}
+ const rows=games.map(game=>{
+  const player=window.PTGameStatTotals.gameValues(game).find(row=>row.id===playerId);if(!player)return '';
+  const summary=profileEditableStats.map(([key,label])=>`${label.split(' · ')[0]} ${player.values[key]??'—'}`).join(' · ');
+  return `<div class="profile-game-edit-row"><span class="profile-game-edit-date">${esc(game.date||'Undated')} · ${esc(game.opponent||'Game')}</span><span class="profile-game-edit-summary">${summary}</span><button type="button" data-profile-edit-game="${esc(game.id)}">Edit counts</button></div>`;
+ }).filter(Boolean).join('');
+ list.innerHTML=`<h4>Edit Game by Game</h4><p class="muted profile-game-note">Corrections update the selected player and team totals. A coach access code is required.</p>${rows||'<p class="muted profile-game-note">No player stats are recorded for these games.</p>'}`;
+ for(const button of list.querySelectorAll('[data-profile-edit-game]'))button.onclick=()=>openProfileStatsEditor(playerId,button.dataset.profileEditGame);
+}
+function openProfileStatsEditor(playerId,gameId){
+ const dialog=$('profileEditStatsDialog'),game=profileGames(playerId).find(item=>item.id===gameId);if(!dialog||!game)return;
+ const current=window.PTGameStatTotals.gameValues(game).find(row=>row.id===playerId)?.values||{};
+ $('profileEditStatsGame').textContent=`${game.date||'Undated'} · vs. ${game.opponent||'Opponent'} · ${state.players.find(player=>player.id===playerId)?.name||'Player'}`;
+ $('profileEditStatsFields').innerHTML=profileEditableStats.map(([key,label])=>`<label>${esc(label)}<input type="number" min="0" max="999" step="1" inputmode="numeric" data-edit-stat="${key}" data-initial-value="${current[key]??''}" value="${current[key]??''}" placeholder="Not recorded"></label>`).join('');
+ $('profileEditStatsCode').value='';$('profileEditStatsStatus').textContent='';
+ dialog.dataset.playerId=playerId;dialog.dataset.gameId=gameId;dialog.dataset.scheduleId=game.scheduleId||'';
+ dialog.showModal();
+}
+function bindProfileStatsEditor(){
+ const dialog=$('profileEditStatsDialog'),form=$('profileEditStatsForm');if(!dialog||!form)return;
+ $('profileEditStatsClose').onclick=$('profileEditStatsCancel').onclick=()=>dialog.close();
+ form.onsubmit=async event=>{
+  event.preventDefault();const status=$('profileEditStatsStatus'),patch={};
+  for(const input of $('profileEditStatsFields').querySelectorAll('[data-edit-stat]')){
+   const value=input.value.trim();if(value===input.dataset.initialValue)continue;
+   if(value===''){if(input.dataset.initialValue!=='')patch[input.dataset.editStat]=null;continue}
+   const number=Number(value);if(!Number.isInteger(number)||number<0||number>999){status.textContent='Enter whole numbers from 0 to 999.';input.focus();return}
+   patch[input.dataset.editStat]=number;
+  }
+  if(!Object.keys(patch).length){status.textContent='No stats were changed.';return}
+  const save=window.ptCloudPatchLiveGamePlayerStats;if(typeof save!=='function'){status.textContent='Shared stats service is unavailable. Reload the page and try again.';return}
+  const submit=form.querySelector('[type="submit"]');submit.disabled=true;status.textContent='Saving correction to Supabase…';
+  try{
+   await save({scheduleId:dialog.dataset.scheduleId,gameId:dialog.dataset.gameId,playerId:dialog.dataset.playerId,patch,coachCode:$('profileEditStatsCode').value});
+   renderProfile();dialog.close();if(typeof toast==='function')toast('Player and team game stats updated in Supabase.');
+  }catch(error){status.textContent=error?.message||'Stats could not be saved. Try again.'}
+  finally{submit.disabled=false}
+ };
+}
 function renderProfileGameStats(playerId){
  const totalsNode=$('profileGameTotals');
  if(!totalsNode)return;
@@ -265,6 +311,7 @@ function renderProfileGameStats(playerId){
    const {values,hasRecords}=profileSituationStats(playerId);
    const labels=[['drb','Defensive Rebounds'],['orb','Offensive Rebounds'],['to','Turnovers']];
    totalsNode.innerHTML='<div class="profile-situation-stat-row">'+labels.map(([key,label])=>`<div class="profile-game-stat"><small>${label}</small><strong>${values[key]}</strong></div>`).join('')+'</div>'+(hasRecords?'':'<p class="muted profile-game-empty">No Game Situation DRB, ORB, or TO recorded for this selection.</p>');
+   renderPlayerGameEditor(playerId);
    return;
   }
  }
@@ -278,6 +325,7 @@ function renderProfileGameStats(playerId){
  }).join('');
  const note=!hasGames?'<p class="muted profile-game-empty">No Live Game stats recorded for this date range.</p>':'<p class="muted profile-game-note">— means this stat was not recorded.</p>';
  totalsNode.innerHTML=`<div class="profile-game-stat-shell"><div class="profile-game-stat-scroll"><div class="profile-game-stat-row">${items}</div></div></div>${note}`;
+ renderPlayerGameEditor(playerId);
  watchStatScroll(totalsNode);
 }
 // The right-edge fade on a stat strip disappears once the strip is scrolled to its end or does not scroll at all.
@@ -368,6 +416,7 @@ function renderShootingTrend(){
 }
 if(document.getElementById('profiles')){
  const el=id=>document.getElementById(id);
+ bindProfileStatsEditor();
  if(el('profilePlayer'))el('profilePlayer').onchange=renderProfile;
  for(const [id,source] of [['profileStatsLive','live'],['profileStatsSituation','situation']])if(el(id))el(id).onclick=()=>{profileStatsSource=source;renderProfileGameStats(el('profilePlayer')?.value||null)};
  if(el('trendShotType')){el('trendShotType').onchange=renderShootingTrend;el('trendMetric').onchange=renderShootingTrend}

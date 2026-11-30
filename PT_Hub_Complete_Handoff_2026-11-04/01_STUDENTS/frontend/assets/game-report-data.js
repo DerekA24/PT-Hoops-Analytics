@@ -42,9 +42,15 @@
   const players=[];
   for(const id of ids){
    if(!id)continue;const row=imported.find(r=>r.playerId===id),own=events.filter(e=>e.playerId===id),recent=own.filter(e=>newer(game,e));
-   if(row?.played===false&&!recent.length)continue;
+   if(row?.played===false&&!recent.length&&!Object.keys(row?.manualOverrides||{}).length)continue;
    const who=roster.find(p=>p.id===id),values={};
    for(const [key,keys] of Object.entries(aliases)){
+    const overrideKey=key==='fouls'?'pf':key;
+    if(Object.prototype.hasOwnProperty.call(row?.manualOverrides||{},overrideKey)){
+     const override=number(row.manualOverrides[overrideKey]),overrideAt=Date.parse(row?.manualOverrideAt?.[overrideKey]||''),after=Number.isFinite(overrideAt)?own.filter(event=>event.source==='live-game'&&Date.parse(event.recordedAt||'')>overrideAt):[];
+     values[key]=override===null?null:override+eventValue(after,key);
+     continue;
+    }
     const baseline=read(row,keys);
     const tagged=key==='second'?own.some(e=>typeof e.secondChance==='boolean'):true;
     values[key]=baseline!==null?baseline+eventValue(recent,key):hasLive&&tagged?eventValue(own,key):null;

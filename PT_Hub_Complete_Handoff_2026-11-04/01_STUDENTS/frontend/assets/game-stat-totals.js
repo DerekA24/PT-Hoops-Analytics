@@ -40,13 +40,25 @@
    const row=rows.find(r=>r.playerId===id),playerEvents=events.filter(e=>e.playerId===id);
    const gp=recordedValue(row,stats[0]);
    const recent=playerEvents.filter(event=>isNewEvent(game,event));
-   if((row?.played===false||gp===0)&&!recent.length)continue;
+   if((row?.played===false||gp===0)&&!recent.length&&!Object.keys(row?.manualOverrides||{}).length)continue;
    const values={gp:1};
    const started=recordedValue(row,stats[1]);
    if(started!==null)values.gs=started>0?1:0;
    else if(typeof row?.started==='boolean')values.gs=Number(row.started);
    else if(Array.isArray(game.starters))values.gs=Number(game.starters.includes(id));
    for(const stat of stats.slice(2)){
+    if(Object.prototype.hasOwnProperty.call(row?.manualOverrides||{},stat.key)){
+     const override=recordedValue({[stat.key]:row.manualOverrides[stat.key]},stat);
+     if(override!==null){
+      const overrideAt=Date.parse(row?.manualOverrideAt?.[stat.key]||''),after=Number.isFinite(overrideAt)?playerEvents.filter(event=>event.source==='live-game'&&Date.parse(event.recordedAt||'')>overrideAt):[];
+      let additional=0;
+      if(stat.events)additional=after.filter(event=>stat.events.includes(event.type)).length;
+      else if(stat.key==='pts')additional=after.reduce((n,event)=>n+points(event),0);
+      else if(stat.flag)additional=after.reduce((n,event)=>n+(event[stat.flag]===true||event.tags?.includes(stat.key.toUpperCase())?points(event):0),0);
+      values[stat.key]=override+additional;
+     }
+     continue;
+    }
     const recorded=recordedValue(row,stat);
     if(recorded!==null){
      let additional=0;
