@@ -180,9 +180,10 @@
   const entry=selectedEntry();if(!entry)return toast('Select a game before generating a report.');
   const reportWindow=window.open('about:blank','_blank');
   const reportScheduleId=entry.game?.scheduleId||entry.schedule?.id;
-  if(!situation&&reportScheduleId){const refreshedCloud=await window.ptCloudRefreshLiveGame?.(reportScheduleId);if(!refreshedCloud?.synced){reportWindow?.close();return toast('The shared game has not finished syncing. Wait for Supabase to save it, then generate the report again.')}}
+  if(!situation&&reportScheduleId){try{const refreshedCloud=await window.ptCloudRefreshLiveGame?.(reportScheduleId);if(!refreshedCloud?.synced){reportWindow?.close();return toast('The shared game has not finished syncing. Wait for Supabase to save it, then generate the report again.')}}catch(error){reportWindow?.close();return toast('Could not refresh the shared game before generating the report: '+(error?.message||'try again.'))}}
   const refreshed=selectedEntry()||entry,game={...(refreshed.schedule||{}),...(refreshed.game||{}),events:refreshed.game?.events||[],...(situation?{homeTeamName:'Red',opponentPlayers:state.players}:{} )};
   const id=uid(),snapshot={game,players:state.players,createdAt:new Date().toISOString()};
+  let stored=false;
   try{
    // Keep a few report snapshots for reload/printing without changing game records.
    const old=Object.keys(localStorage).filter(key=>key.startsWith('pt-game-report-')).sort((a,b)=>{
@@ -190,9 +191,14 @@
    });
    while(old.length>=5)localStorage.removeItem(old.shift());
    localStorage.setItem('pt-game-report-'+id,JSON.stringify(snapshot));
-  }catch{return toast('Could not prepare the report. Free some browser storage and try again.');}
+   stored=true;
+  }catch{}
   const url='game-report.html?report='+encodeURIComponent(id);
-  if(reportWindow){reportWindow.opener=null;reportWindow.location.replace(url)}else location.assign(url);
+  const transfer='pt-game-report-snapshot:'+JSON.stringify(snapshot);
+  try{
+   if(reportWindow){if(!stored)reportWindow.name=transfer;reportWindow.opener=null;reportWindow.location.replace(url)}
+   else{if(!stored)window.name=transfer;location.assign(url)}
+  }catch(error){reportWindow?.close();toast('Could not open the game report: '+(error?.message||'try again.'))}
  };
  $('liveAddOpponent').onclick=()=>{if(situation||!selectedEntry())return;$('liveOpponentForm').reset();$('liveOpponentError').textContent='';renderOpponentRoster();$('liveOpponentDialog').showModal()};
  if($('liveOpponentRoster'))$('liveOpponentRoster').onclick=e=>{const button=e.target.closest('[data-remove-opponent]');if(button)removeOpponentPlayer(button.dataset.removeOpponent)};
