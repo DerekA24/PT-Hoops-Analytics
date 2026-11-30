@@ -60,6 +60,16 @@
     .finally(()=>clearTimeout(timer));
  }
  window.ptCloudStatus=()=>({error:storageFailed?STORAGE_FAILURE:lastError,pending:pending.length+pendingDrillResults.length,rejected:rejected.length});
+ window.ptCloudPatchLiveGamePlayerStats=async({scheduleId,gameId,playerId,patch,coachCode}={})=>{
+  const result=await request('live_game_stats_patch','POST',{scheduleId,gameId,playerId,patch},coachCode||'');
+  const game=result.game;
+  if(game&&window.ptPlayerGameSnapshot?.playerId===playerId){
+   const games=window.ptPlayerGameSnapshot.games||[],index=games.findIndex(item=>item.id===game.id);
+   if(index>=0)games[index]=game;else games.push(game);
+   window.ptPlayerGameSnapshot={...window.ptPlayerGameSnapshot,games};
+  }
+  return game;
+ };
  window.ptCloudHasShot=(id)=>cloudShots.has(id);
  // Called after a backup import or cross-tab state swap so id changes are not mistaken for coach deletions.
  window.ptCloudResync=()=>{shotIds.clear();for(const s of state.shooting)shotIds.add(s.id);knownPlayers.clear();for(const p of state.players)knownPlayers.add(p.id);pending=pending.filter(id=>shotIds.has(id));remember()};
