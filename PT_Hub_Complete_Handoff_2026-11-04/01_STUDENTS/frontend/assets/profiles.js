@@ -21,8 +21,8 @@ const profileZones=[
 ];
 const profileCourtYStops=[[12,12],[74,62],[202,191],[422,248],[458,300]];
 function profileCourtY(value){for(let i=1;i<profileCourtYStops.length;i++){const a=profileCourtYStops[i-1],b=profileCourtYStops[i];if(value<=b[0])return a[1]+(value-a[0])*(b[1]-a[1])/(b[0]-a[0])}return 300}
-function profileShotSource(shot){if([shot.shotContext,shot.context,shot.source].includes('game-situation'))return 'game-situation';return shot.shotContext==='game'||shot.context==='game'||shot.source==='game'||shot.gameId?'game':'practice'}
-function profileIsTestGameShot(shot){return !!shot.gameId&&state.games.some(game=>game.id===shot.gameId&&game.testOnly===true)}
+function profileShotSource(shot){if(!shot||typeof shot!=='object')return '';if([shot.shotContext,shot.context,shot.source].includes('game-situation'))return 'game-situation';return shot.shotContext==='game'||shot.context==='game'||shot.source==='game'||shot.gameId?'game':'practice'}
+function profileIsTestGameShot(shot){return !!shot?.gameId&&state.games.some(game=>game?.id===shot.gameId&&game.testOnly===true)}
 function profileLocation(shot){return shot.x!==null&&shot.y!==null&&shot.x!==''&&shot.y!==''&&Number.isFinite(Number(shot.x))&&Number.isFinite(Number(shot.y))&&Number(shot.x)>=12&&Number(shot.x)<=488&&Number(shot.y)>=12&&Number(shot.y)<=458}
 function courtZoneAt(x,storedY){
  const y=profileCourtY(storedY),left=x<250,foldedX=left?x:500-x;
@@ -126,7 +126,7 @@ function legacyMidrangeTotals(){
 function profileRecords({allDates=profileAllDates,source=profileSource,player=profileIsTeam()?null:($('profilePlayer')?.value??null)}={}){
  const records=[];
  const dateMatches=date=>allDates||dateInRange(date,'court');
- const games=profileGames(player);
+ const games=(profileGames(player)||[]).filter(game=>game&&typeof game==='object');
  const add=(shot,kind,date)=>{
   if((player!==null&&shot.playerId!==player)||(player===null&&profileIsTeam()&&isTestPlayerId(shot.playerId))||!dateMatches(date))return;
   const attempts=kind==='set'?Number(shot.attempts):1;
@@ -134,18 +134,21 @@ function profileRecords({allDates=profileAllDates,source=profileSource,player=pr
   if(!Number.isFinite(attempts)||!Number.isFinite(makes)||attempts<=0||makes<0||makes>attempts)return;
   records.push({...shot,date,makes,attempts,kind,zone:profileZone(shot)});
  };
- const shooting=state.shooting.filter(s=>profileShotSource(s)===source&&!profileIsTestGameShot(s));
+ const shooting=(Array.isArray(state.shooting)?state.shooting:[]).filter(s=>profileShotSource(s)===source&&!profileIsTestGameShot(s));
  for(const shot of shooting)add(shot,'set',shot.date);
  const linked=new Set(shooting.map(s=>s.id));
- for(const shot of state.court){if(profileShotSource(shot)!==source||profileIsTestGameShot(shot)||shot.shotId&&linked.has(shot.shotId))continue;add(shot,'court',shot.date)}
- if(source==='game-situation')for(const shot of state.gameSituationShots||[]){
+ for(const shot of Array.isArray(state.court)?state.court:[]){if(!shot||profileShotSource(shot)!==source||profileIsTestGameShot(shot)||shot.shotId&&linked.has(shot.shotId))continue;add(shot,'court',shot.date)}
+ if(source==='game-situation')for(const shot of Array.isArray(state.gameSituationShots)?state.gameSituationShots:[]){
+  if(!shot||typeof shot!=='object')continue;
   if(shot.undone||!/^(TWO|THREE|FT)_[MX]$/.test(shot.type||''))continue;
   const zone=profileZone(shot),category=profileZones.find(z=>z.id===zone)?.name||(shot.type.startsWith('THREE')?'Game Situation 3PT':shot.type.startsWith('FT')?'Free Throws':'Game Situation 2PT');
   add({...shot,type:category,category,made:shot.type.endsWith('_M'),shotContext:'game-situation'},'game-situation',shot.date);
  }
- const normalizedSituationIds=new Set((state.gameSituationShots||[]).map(shot=>shot.id));
- if(source==='game-situation')for(const session of state.gameSituations||[]){
-  for(const event of session.events||[]){
+ const normalizedSituationIds=new Set((Array.isArray(state.gameSituationShots)?state.gameSituationShots:[]).filter(Boolean).map(shot=>shot.id));
+ if(source==='game-situation')for(const session of Array.isArray(state.gameSituations)?state.gameSituations:[]){
+  if(!session||typeof session!=='object')continue;
+  for(const event of Array.isArray(session.events)?session.events:[]){
+   if(!event||typeof event!=='object')continue;
    if(!/^(TWO|THREE|FT)_[MX]$/.test(event.type)||normalizedSituationIds.has(event.id))continue;
    const zone=profileZone(event),category=profileZones.find(z=>z.id===zone)?.name||(event.type.startsWith('THREE')?'Game Situation 3PT':event.type.startsWith('FT')?'Free Throws':'Game Situation 2PT');
    add({...event,type:category,category,made:event.type.endsWith('_M'),shotContext:'game-situation'},'game-situation',session.date);
@@ -153,7 +156,8 @@ function profileRecords({allDates=profileAllDates,source=profileSource,player=pr
  }
  if(source==='game-situation')for(const game of games){
   if(game.testOnly===true||!profileIsSituationGame(game))continue;
-  for(const event of game.events||[]){
+  for(const event of Array.isArray(game.events)?game.events:[]){
+   if(!event||typeof event!=='object')continue;
    if(event.team==='opponent'||event.undone||!/^(TWO|THREE|FT)_[MX]$/.test(event.type||'')||normalizedSituationIds.has(event.id)||event.shotId&&linked.has(event.shotId))continue;
    const zone=profileZone(event),category=profileZones.find(z=>z.id===zone)?.name||(event.type.startsWith('THREE')?'Game Situation 3PT':event.type.startsWith('FT')?'Free Throws':'Game Situation 2PT');
    add({...event,type:category,category,made:event.type.endsWith('_M'),shotContext:'game-situation'},'game-situation',game.date);
@@ -161,7 +165,7 @@ function profileRecords({allDates=profileAllDates,source=profileSource,player=pr
  }
  if(source==='game')for(const game of games){
   if(game.testOnly===true||profileIsSituationGame(game))continue;
-  const boxScores=Array.isArray(game.playerStats)?game.playerStats:[],covered=new Set(),didNotPlay=new Set();
+  const boxScores=Array.isArray(game.playerStats)?game.playerStats.filter(row=>row&&typeof row==='object'):[],covered=new Set(),didNotPlay=new Set();
   const pairs=[['twoMade','twoAttempts','TWO','Game 2PT'],['threeMade','threeAttempts','THREE','Game 3PT'],['ftMade','ftAttempts','FT','Free Throws']];
   for(const row of boxScores){
    if(row.played===false){didNotPlay.add(row.playerId);continue}
@@ -175,7 +179,8 @@ function profileRecords({allDates=profileAllDates,source=profileSource,player=pr
     if(row[attempts])add({id:`box-${game.id}-${row.playerId}-${type}`,playerId:row.playerId,type,category,makes:row[made],attempts:row[attempts]},'set',game.date);
    }
   }
-  for(const event of game.events||[]){
+  for(const event of Array.isArray(game.events)?game.events:[]){
+   if(!event||typeof event!=='object')continue;
    if(event.team==='opponent')continue;
    if(!/^(TWO|THREE|FT)_[MX]$/.test(event.type))continue;
    if((didNotPlay.has(event.playerId)||covered.has(event.playerId+'|'+event.type.split('_')[0]))&&!isNewLiveEvent(game,event))continue;
