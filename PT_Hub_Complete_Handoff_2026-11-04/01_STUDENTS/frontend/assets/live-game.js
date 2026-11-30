@@ -180,7 +180,9 @@
   const entry=selectedEntry();if(!entry)return toast('Select a game before generating a report.');
   const reportWindow=window.open('about:blank','_blank');
   const reportScheduleId=entry.game?.scheduleId||entry.schedule?.id;
-  if(!situation&&reportScheduleId){try{const refreshedCloud=await window.ptCloudRefreshLiveGame?.(reportScheduleId);if(!refreshedCloud?.synced){reportWindow?.close();return toast('The shared game has not finished syncing. Wait for Supabase to save it, then generate the report again.')}}catch(error){reportWindow?.close();return toast('Could not refresh the shared game before generating the report: '+(error?.message||'try again.'))}}
+  if(!situation&&reportScheduleId&&typeof window.ptCloudRefreshLiveGame==='function'){
+   try{await Promise.race([window.ptCloudRefreshLiveGame(reportScheduleId),new Promise(resolve=>setTimeout(()=>resolve(null),4000))])}catch{}
+  }
   const refreshed=selectedEntry()||entry,game={...(refreshed.schedule||{}),...(refreshed.game||{}),events:refreshed.game?.events||[],...(situation?{homeTeamName:'Red',opponentPlayers:state.players}:{} )};
   const id=uid(),snapshot={game,players:state.players,createdAt:new Date().toISOString()};
   let stored=false;
