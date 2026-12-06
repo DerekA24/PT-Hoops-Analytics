@@ -258,6 +258,40 @@ function profileSituationStats(playerId,allDates=profileAllDates){
  return {values:totals.get(playerId)||{drb:0,orb:0,to:0},hasRecords:totals.has(playerId)};
 }
 const profileEditableStats=[['pf','PF · Personal Fouls'],['pts','PTS · Points'],['orb','ORB · Offensive Rebounds'],['drb','DRB · Defensive Rebounds'],['ast','AST · Assists'],['to','TO · Turnovers'],['stl','STL · Steals'],['blk','BLK · Blocks'],['pitp','PITP · Points in the Paint'],['fbp','FBP · Fast Break Points']];
+// Shooting corrections: [patch key, label, PTGameStatTotals key]. Listed as made/attempts pairs.
+const profileEditableShooting=[['fgMade','FGM · Field Goals Made','fgm'],['fgAttempts','FGA · Field Goal Attempts','fga'],['threeMade','3PM · Threes Made','tpm'],['threeAttempts','3PA · Three Attempts','tpa'],['ftMade','FTM · Free Throws Made','ftm'],['ftAttempts','FTA · Free Throw Attempts','fta']];
+const profileShootingPairs=[['FG','fgm','fga'],['3P','tpm','tpa'],['FT','ftm','fta']];
+const profileEditShort=key=>[...profileEditableStats,...profileEditableShooting].find(([patchKey])=>patchKey===key)?.[1].split(' · ')[0]||key;
+let profileEditFallback={};
+// values: patch key -> whole number, or null when unknown. Mirrors the server's PTHUB_INVALID_SPLITS rule.
+function profileShootingError(values){
+ const known=key=>Number.isInteger(values?.[key]);
+ const rules=[['fgMade','fgAttempts',''],['threeMade','threeAttempts',''],['ftMade','ftAttempts',''],['threeMade','fgMade',', because made threes count as field goals'],['threeAttempts','fgAttempts',', because three attempts count as field goal attempts']];
+ for(const [low,high,reason] of rules){
+  if(!known(low)||!known(high)||values[low]<=values[high])continue;
+  const a=profileEditShort(low),b=profileEditShort(high);
+  return {key:low,message:`${a} (${values[low]}) cannot be higher than ${b} (${values[high]})${reason}. Lower ${a} or raise ${b}.`};
+ }
+ return null;
+}
+function profilePointsWarning(values){
+ const {pts,fgMade,threeMade,ftMade}=values||{};
+ if(![pts,fgMade,threeMade,ftMade].every(Number.isInteger))return '';
+ const fromShots=2*fgMade+threeMade+ftMade;
+ return pts===fromShots?'':`PTS (${pts}) does not match the made shots: 2 × FGM + 3PM + FTM = ${fromShots}. You can still save. Corrections do not change the game score.`;
+}
+function profileEditInputs(){return [...($('profileEditStatsForm')?.querySelectorAll('[data-edit-stat]')||[])]}
+// Effective values after saving: typed numbers, or the uncorrected total for a blank field.
+function profileEditValues(inputs=profileEditInputs()){
+ const values={};
+ for(const input of inputs){const raw=input.value.trim(),key=input.dataset.editStat;values[key]=raw===''?profileEditFallback[key]??null:/^\d+$/.test(raw)?Number(raw):null}
+ return values;
+}
+function updateProfileEditWarning(){
+ const warning=$('profileEditStatsWarning');if(!warning)return;
+ const text=profilePointsWarning(profileEditValues());warning.textContent=text;warning.hidden=!text;
+}
+function profileEditField([key,label,valueKey=key],current){const value=current[valueKey]??'';return `<label>${esc(label)}<input type="number" min="0" max="999" step="1" inputmode="numeric" data-edit-stat="${esc(key)}" data-initial-value="${esc(value)}" value="${esc(value)}" placeholder="Not recorded"></label>`}
 function renderPlayerGameEditor(playerId){
  const list=$('profileGameEditList');if(!list)return;
  if(profileStatsSource!=='live'||!playerId){list.hidden=true;list.innerHTML='';return}
@@ -267,33 +301,44 @@ function renderPlayerGameEditor(playerId){
  if(!games.length){list.innerHTML='<h4>Edit Game Stats</h4><p class="muted profile-game-note">No Live Game box scores are available for this player in the selected date range.</p>';return}
  const rows=games.map(game=>{
   const player=window.PTGameStatTotals.gameValues(game).find(row=>row.id===playerId);if(!player)return '';
-  const summary=profileEditableStats.map(([key,label])=>`${label.split(' · ')[0]} ${player.values[key]??'—'}`).join(' · ');
-  return `<div class="profile-game-edit-row"><span class="profile-game-edit-date">${esc(game.date||'Undated')} · ${esc(game.opponent||'Game')}</span><span class="profile-game-edit-summary">${summary}</span><button type="button" data-profile-edit-game="${esc(game.id)}">Edit counts</button></div>`;
+  const summary=[...profileEditableStats.map(([key,label])=>`${label.split(' · ')[0]} ${player.values[key]??'—'}`),...profileShootingPairs.map(([short,made,attempts])=>`${short} ${player.values[made]??'—'}/${player.values[attempts]??'—'}`)].join(' · ');
+  return `<div class="profile-game-edit-row"><span class="profile-game-edit-date">${esc(game.date||'Undated')} · ${esc(game.opponent||'Game')}</span><span class="profile-game-edit-summary">${esc(summary)}</span><button type="button" data-profile-edit-game="${esc(game.id)}">Edit counts</button></div>`;
  }).filter(Boolean).join('');
  list.innerHTML=`<h4>Edit Game by Game</h4><p class="muted profile-game-note">Corrections update the selected player and team totals. A coach access code is required.</p>${rows||'<p class="muted profile-game-note">No player stats are recorded for these games.</p>'}`;
  for(const button of list.querySelectorAll('[data-profile-edit-game]'))button.onclick=()=>openProfileStatsEditor(playerId,button.dataset.profileEditGame);
 }
 function openProfileStatsEditor(playerId,gameId){
  const dialog=$('profileEditStatsDialog'),game=profileGames(playerId).find(item=>item.id===gameId);if(!dialog||!game)return;
- const current=window.PTGameStatTotals.gameValues(game).find(row=>row.id===playerId)?.values||{};
+ const api=window.PTGameStatTotals,current=api.gameValues(game).find(row=>row.id===playerId)?.values||{};
+ // What each field returns to when cleared: the totals without this player's corrections.
+ const uncorrected=api.gameValues({...game,playerStats:(game.playerStats||[]).map(row=>row?.playerId===playerId?{...row,manualOverrides:{},manualOverrideAt:{}}:row)}).find(row=>row.id===playerId)?.values||{};
+ profileEditFallback=Object.fromEntries([...profileEditableStats,...profileEditableShooting].map(([key,,valueKey=key])=>[key,uncorrected[valueKey]??null]));
  $('profileEditStatsGame').textContent=`${game.date||'Undated'} · vs. ${game.opponent||'Opponent'} · ${state.players.find(player=>player.id===playerId)?.name||'Player'}`;
- $('profileEditStatsFields').innerHTML=profileEditableStats.map(([key,label])=>`<label>${esc(label)}<input type="number" min="0" max="999" step="1" inputmode="numeric" data-edit-stat="${key}" data-initial-value="${current[key]??''}" value="${current[key]??''}" placeholder="Not recorded"></label>`).join('');
+ const shootingNode=$('profileEditShootingFields');
+ $('profileEditStatsFields').innerHTML=profileEditableStats.map(field=>profileEditField(field,current)).join('')+(shootingNode?'':profileEditableShooting.map(field=>profileEditField(field,current)).join(''));
+ if(shootingNode)shootingNode.innerHTML='<legend>Shooting · made / attempts</legend>'+profileEditableShooting.map(field=>profileEditField(field,current)).join('');
  $('profileEditStatsCode').value='';$('profileEditStatsStatus').textContent='';
  dialog.dataset.playerId=playerId;dialog.dataset.gameId=gameId;dialog.dataset.scheduleId=game.scheduleId||'';
+ updateProfileEditWarning();
  dialog.showModal();
 }
 function bindProfileStatsEditor(){
  const dialog=$('profileEditStatsDialog'),form=$('profileEditStatsForm');if(!dialog||!form)return;
  $('profileEditStatsClose').onclick=$('profileEditStatsCancel').onclick=()=>dialog.close();
+ form.oninput=event=>{event?.target?.removeAttribute?.('aria-invalid');updateProfileEditWarning()};
  form.onsubmit=async event=>{
-  event.preventDefault();const status=$('profileEditStatsStatus'),patch={};
-  for(const input of $('profileEditStatsFields').querySelectorAll('[data-edit-stat]')){
+  event.preventDefault();const status=$('profileEditStatsStatus'),patch={},inputs=profileEditInputs();
+  for(const input of inputs)input.removeAttribute('aria-invalid');
+  for(const input of inputs){
    const value=input.value.trim();if(value===input.dataset.initialValue)continue;
    if(value===''){if(input.dataset.initialValue!=='')patch[input.dataset.editStat]=null;continue}
-   const number=Number(value);if(!Number.isInteger(number)||number<0||number>999){status.textContent='Enter whole numbers from 0 to 999.';input.focus();return}
+   const number=Number(value);if(!Number.isInteger(number)||number<0||number>999){status.textContent='Enter whole numbers from 0 to 999.';input.setAttribute('aria-invalid','true');input.focus();return}
    patch[input.dataset.editStat]=number;
   }
   if(!Object.keys(patch).length){status.textContent='No stats were changed.';return}
+  // Splits are checked only when this save changes one, so an unrelated fix is never blocked by older data.
+  const splitError=profileEditableShooting.some(([key])=>Object.prototype.hasOwnProperty.call(patch,key))?profileShootingError(profileEditValues(inputs)):null;
+  if(splitError){const input=inputs.find(item=>item.dataset.editStat===splitError.key);status.textContent=splitError.message;input?.setAttribute('aria-invalid','true');input?.focus();return}
   const save=window.ptCloudPatchLiveGamePlayerStats;if(typeof save!=='function'){status.textContent='Shared stats service is unavailable. Reload the page and try again.';return}
   const submit=form.querySelector('[type="submit"]');submit.disabled=true;status.textContent='Saving correction to Supabase…';
   try{
@@ -324,12 +369,19 @@ function renderProfileGameStats(playerId){
  const {totals,hasGames}=profileGameStats(games,playerId);
  const stats=window.PTGameStatTotals.stats;
  const format=value=>value===null?'—':Number.isInteger(value)?String(value):Number(value.toFixed(1)).toString();
- const items=stats.map(stat=>{
+ const items=stats.filter(stat=>!stat.shooting).map(stat=>{
   const value=totals.get(stat.key);
   return `<div class="profile-game-stat" title="${esc(stat.label)}"><small>${esc(stat.short)}</small><strong>${format(value)}</strong></div>`;
  }).join('');
+ // Shooting splits read as made/attempts pairs and include coach corrections.
+ const shooting=profileShootingPairs.map(([short,madeKey,attemptsKey])=>{
+  const made=totals.get(madeKey),attempts=totals.get(attemptsKey),known=Number.isFinite(made)&&Number.isFinite(attempts);
+  const percent=known&&attempts>0?' · '+(100*made/attempts).toFixed(1)+'%':'';
+  const label=(stats.find(stat=>stat.key===madeKey)?.label||short).replace(/ Made$/,'');
+  return `<div class="profile-game-stat" title="${esc(label)} made / attempted"><small>${esc(short+percent)}</small><strong>${known?format(made)+'/'+format(attempts):'—'}</strong></div>`;
+ }).join('');
  const note=!hasGames?'<p class="muted profile-game-empty">No Live Game stats recorded for this date range.</p>':'<p class="muted profile-game-note">— means this stat was not recorded.</p>';
- totalsNode.innerHTML=`<div class="profile-game-stat-shell"><div class="profile-game-stat-scroll"><div class="profile-game-stat-row">${items}</div></div></div>${note}`;
+ totalsNode.innerHTML=`<div class="profile-game-stat-shell"><div class="profile-game-stat-scroll"><div class="profile-game-stat-row">${items}</div></div></div><div class="profile-situation-stat-row profile-game-shooting-row" role="group" aria-label="Shooting splits" style="margin-top:6px">${shooting}</div>${note}`;
  renderPlayerGameEditor(playerId);
  watchStatScroll(totalsNode);
 }

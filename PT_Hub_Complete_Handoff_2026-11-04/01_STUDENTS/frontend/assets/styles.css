@@ -858,3 +858,54 @@ body[data-coach="locked"] .schedule-game-actions:not(:has(.schedule-link)){displ
  #drillResultsStatus{display:block;margin-top:8px;text-align:center}
 }
 @media (max-width:767px){#athlete .athlete-totals small{font-size:11px!important;letter-spacing:.02em}}
+
+/* ===== Live Game entry edits (Edit entries list and edit dialog) ===== */
+/* The status line, Undo and Edit entries share one row: text | Undo | Edit entries. */
+.live-last-entry{grid-template-columns:minmax(0,1fr) auto auto}
+#liveEditEntries{justify-self:end;align-self:end;white-space:nowrap}
+@media (max-width:420px){.live-last-entry p{grid-column:1/-1}}
+@media (max-width:767px), (max-height:500px) and (pointer:coarse){body[data-page="live-game"] #liveEditEntries{min-height:44px!important;padding:8px 12px!important;font-size:13px!important}}
+@media (min-width:768px) and (min-height:600px) and (pointer:coarse){#liveScoreFooter #liveEditEntries{min-height:42px;font-size:12px;padding:9px 12px}}
+.live-entries-dialog{width:min(680px,calc(100% - 24px))}
+.live-entries-toolbar{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;margin-bottom:8px}
+.live-entries-filter{display:flex;flex-wrap:wrap;gap:6px}
+.live-entries-filter button,.live-entries-toolbar>button{min-height:40px;padding:8px 12px;font-size:13px}
+.live-entries-filter button[aria-pressed="true"]{background:var(--pt-red,#c63527);border-color:#fbd7d2;color:#fff}
+.live-entries-status:empty{display:none}
+.live-entries-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.live-entry-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:10px 12px;border:1px solid #3b3d45;border-radius:11px;background:#202127}
+.live-entry-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.live-entry-main strong{font-size:14px;color:#fff}
+.live-entry-main span{font-size:13px;color:#d4d5da;overflow-wrap:anywhere}
+.live-entry-main .live-entry-meta{font-size:12px;color:#aab8ca;font-variant-numeric:tabular-nums}
+.live-entry-badges{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.live-badge{font-size:11px;font-weight:750;padding:3px 7px;border-radius:999px;border:1px solid;white-space:nowrap}
+.live-badge-own{color:#bff5d6;border-color:#2f8a5c;background:#123224}
+.live-badge-edited{color:#ffe7a3;border-color:#a8862a;background:#33290f}
+.live-entry-edit{min-height:40px;padding:7px 14px}
+.live-entries-empty{padding:14px;border:1px dashed #51535b;border-radius:11px;color:#d4d5da;font-size:14px}
+.live-entry-dialog{width:min(520px,calc(100% - 24px))}
+.live-entry-dialog .schedule-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.live-entry-check{flex-direction:row;align-items:center;gap:10px;margin:12px 0 4px;font-size:14px;color:#fff;min-height:44px}
+.live-entry-check input{width:22px;height:22px;min-height:0;accent-color:var(--pt-red,#c63527)}
+.live-entry-check:has(input:disabled){color:#8f98a5}
+.live-entry-spot{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:6px}
+.live-entry-spot p{margin:0;font-size:14px;color:#fff}
+.live-entry-hint{margin:6px 0 10px}
+.live-entry-code{margin:4px 0 6px}
+.live-entry-code[hidden]{display:none}
+.live-entry-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.live-entry-actions .live-entry-delete{background:#3a1717;border-color:#c63527;color:#ffd9d4}
+.live-entry-actions #liveEntryCancel{margin-left:auto}
+.live-entries-dialog button:focus-visible,.live-entry-dialog button:focus-visible,.live-entry-dialog select:focus-visible,.live-entry-dialog input:focus-visible,.live-edit-entries:focus-visible{outline:3px solid var(--pt-gold,#fed141);outline-offset:2px}
+@media(max-width:520px){
+ .live-entry-row{grid-template-columns:minmax(0,1fr) auto;padding:9px 10px}
+ .live-entry-badges{grid-column:1;grid-row:2;justify-content:flex-start}
+ .live-entry-edit{grid-column:2;grid-row:1/span 2}
+ .live-entry-dialog .schedule-form-grid{grid-template-columns:1fr}
+ .live-entry-actions button{flex:1 1 100%}
+ .live-entry-actions #liveEntryCancel{margin-left:0}
+ .live-entries-toolbar>button{width:100%}
+}
+@media(prefers-reduced-motion:reduce){.live-entries-dialog,.live-entry-dialog,.live-entries-dialog *,.live-entry-dialog *{animation:none!important;transition:none!important}}
+/* ===== End Live Game entry edits ===== */

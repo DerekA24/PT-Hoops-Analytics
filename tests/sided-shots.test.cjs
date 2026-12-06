@@ -10,7 +10,7 @@ test('legacy unsided attempts are divided without losing shots or makes',()=>{
   {id:'a',playerId:'p',type:'Corner 3',attempts:5,makes:3,date:'2026-11-10'},
   {id:'b',playerId:'p',type:'Corner 3',attempts:1,makes:1,date:'2026-11-10'}
  ],court:[],gameSituationShots:[],gameSituations:[],games:[]};
- const context={state,document:{body:{dataset:{profileScope:'team'}},getElementById:()=>null},dateInRange:()=>true};
+ const context={state,document:{body:{dataset:{profileScope:'team'}},getElementById:()=>null},dateInRange:()=>true};context.window=context;
  vm.runInNewContext(source+'\nglobalThis.getRecords=()=>profileRecords({allDates:true,source:"practice",player:null});globalThis.getZone=profileZone;',context);
  const records=context.getRecords();
  const left=records.filter(r=>r.type==='Corner 3 Left'),right=records.filter(r=>r.type==='Corner 3 Right');
@@ -27,7 +27,7 @@ test('old makes stay balanced for both each athlete and the team',()=>{
  const players=['a','b','c','d'].map(id=>({id,name:id}));
  const shooting=players.flatMap(player=>Array.from({length:3},(_,index)=>({id:player.id+index,playerId:player.id,type:'Wing 3',attempts:1,makes:1,date:'2026-11-10'})));
  const state={players,shooting,court:[],gameSituationShots:[],gameSituations:[],games:[]};
- const context={state,document:{body:{dataset:{profileScope:'team'}},getElementById:()=>null},dateInRange:()=>true};
+ const context={state,document:{body:{dataset:{profileScope:'team'}},getElementById:()=>null},dateInRange:()=>true};context.window=context;
  vm.runInNewContext(source+'\nglobalThis.getRecords=()=>profileRecords({allDates:true,source:"practice",player:null});',context);
  const records=context.getRecords();
  assert.equal(records.filter(r=>r.type==='Wing 3 Left').reduce((sum,r)=>sum+r.makes,0),6);

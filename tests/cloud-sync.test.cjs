@@ -4,19 +4,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const cloud = fs.readFileSync(path.join(__dirname, '..', 'PT_Hub_Complete_Handoff_2026-11-04', '01_STUDENTS', 'frontend', 'assets', 'cloud.js'), 'utf8');
+const assets = path.join(__dirname, '..', 'PT_Hub_Complete_Handoff_2026-11-04', '01_STUDENTS', 'frontend', 'assets');
+const cloud = fs.readFileSync(path.join(assets, 'cloud.js'), 'utf8');
+const liveEntries = fs.readFileSync(path.join(assets, 'live-game-entries.js'), 'utf8');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const id = n => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const PLAYER = id(1), DRILL = id(2);
 
-function boot({page = 'shooting-drills.html', state, snapshot = {}, respond = () => ({ok:true, body:{ok:true}}), values = new Map(), postDelay = 0, storageThrows = () => false}) {
+function boot({page = 'shooting-drills.html', state, snapshot = {}, respond = () => ({ok:true, body:{ok:true}}), values = new Map(), postDelay = 0, storageThrows = () => false, windowExtra = {}, entries = false}) {
   const calls = [];
   const listeners = {};
   const windowListeners = {};
   const context = {
     state,
     location: {pathname: '/' + page},
-    window: {addEventListener(type, fn){(windowListeners[type] ||= []).push(fn)}},
+    window: {addEventListener(type, fn){(windowListeners[type] ||= []).push(fn)}, ...windowExtra},
     document: {createElement: () => ({classList:{toggle(){}}, setAttribute(){}}), querySelector: () => null, getElementById: () => null, addEventListener(type, fn){(listeners[type] ||= []).push(fn)}, visibilityState: 'visible'},
     localStorage: {getItem: key => values.get(key) ?? null, setItem: (key, value) => { if (storageThrows(key)) throw new Error('QuotaExceededError'); values.set(key, String(value)); }},
     fetch: async (url, options) => {
@@ -24,13 +26,15 @@ function boot({page = 'shooting-drills.html', state, snapshot = {}, respond = ()
       calls.push(call);
       if (options.method === 'GET') return {ok:true, status:200, json: async () => ({scope:'entry', players:[], drills:[], shots:[], drillResults:[], scheduleRecords:[], gameSituations:[], gameSituationShots:[], ...snapshot})};
       if (postDelay) await wait(postDelay);
-      const reply = respond(call);
+      const reply = await respond(call);
       return {ok: reply.ok, status: reply.status || (reply.ok ? 200 : 400), json: async () => reply.body};
     },
     setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (typeof t.unref === 'function') t.unref(); return t; }, clearTimeout, setInterval: () => 0, AbortController,
     save: () => { context.saves = (context.saves || 0) + 1; },
   };
-  vm.runInNewContext(cloud, context);
+  vm.createContext(context);
+  if (entries) vm.runInContext(liveEntries, context);
+  vm.runInContext(cloud, context);
   return {context, calls, values, listeners, windowListeners};
 }
 
@@ -335,4 +339,194 @@ test('the site root resolves to the entry page scope', async () => {
   const {calls} = boot({page: '', state, snapshot: roster});
   await wait(30);
   assert.match(calls.find(c => c.method === 'GET').url, /scope=entry/);
+});
+
+// ---------- Live Game sync (multi-device) ----------
+const SCHED = id(500), GAME = id(501), OTHER_GAME = id(502);
+const liveEvent = (n, extra = {}) => ({id: id(n), playerId: PLAYER, team: 'pt', type: 'DREB', label: 'DRB', x: 250, y: 300, recordedAt: `2026-12-04T19:${String(n % 60).padStart(2, '0')}:00.000Z`, source: 'live-game', ...extra});
+const liveState = (games = []) => ({players: [], games, shooting: [], court: [], schedule: [{id: SCHED, date: '2026-12-04', opponent: 'Herron', time: '19:30', location: 'Away'}], drillResults: [], gameSituations: [], gameSituationShots: []});
+const liveGame = (extra = {}) => ({id: GAME, scheduleId: SCHED, date: '2026-12-04', opponent: 'Herron', events: [], updatedAt: '2026-12-04T19:00:00.000Z', ...extra});
+const syncs = calls => calls.filter(c => c.url.includes('action=live_game_sync'));
+const plain = value => JSON.parse(JSON.stringify(value));
+const echo = call => ({ok:true, body:{ok:true, game: {...call.body.game, updatedAt: new Date().toISOString()}}});
+
+test('an entry recorded while a live sync is in flight is sent without another tap', async () => {
+  const state = liveState();
+  const {context, calls} = boot({page: 'live-game.html', state, respond: echo, postDelay: 400});
+  await wait(30);
+  const game = liveGame({events: [liveEvent(1)]});
+  context.window.ptCloudQueueLiveGameSave(game);
+  await wait(150);
+  assert.equal(syncs(calls).length, 1, 'first sync is in flight');
+  // The second save's timer fires while the first request is still out.
+  context.window.ptCloudQueueLiveGameSave({...game, events: [liveEvent(1), liveEvent(2)]});
+  await wait(1200);
+  assert.equal(syncs(calls).length, 2, 'the second tap goes up once the first sync lands');
+  assert.deepEqual(syncs(calls)[1].body.game.events.map(e => e.id), [id(1), id(2)]);
+});
+
+test('a refused live sync is reported and not retried, while an outage is retried', async () => {
+  const refused = boot({page: 'live-game.html', state: liveState(), respond: () => ({ok:false, status:400, body:{error:'Unknown opponent player'}})});
+  await wait(30);
+  refused.context.window.ptCloudQueueLiveGameSave(liveGame({events: [liveEvent(3)]}));
+  await wait(1500);
+  assert.equal(syncs(refused.calls).length, 1, 'a 400 is never retried on a timer');
+  assert.match(refused.context.window.ptCloudStatus().error, /: Unknown opponent player\. They stay on this device\./, 'the server reason ends its sentence before the next one starts');
+  const dotted = boot({page: 'live-game.html', state: liveState(), respond: () => ({ok:false, status:400, body:{error:'Too many events. '}})});
+  await wait(30);
+  dotted.context.window.ptCloudQueueLiveGameSave(liveGame({events: [liveEvent(6)]}));
+  await wait(1500);
+  assert.match(dotted.context.window.ptCloudStatus().error, /: Too many events\. They stay on this device\./);
+  assert.ok(!/\.\./.test(dotted.context.window.ptCloudStatus().error), 'a reason that already ends in a period gets no second one');
+  let attempts = 0;
+  const outage = boot({page: 'live-game.html', state: liveState(), respond: call => ++attempts === 1 ? {ok:false, status:503, body:{error:'down'}} : echo(call)});
+  await wait(30);
+  outage.context.window.ptCloudQueueLiveGameSave(liveGame({events: [liveEvent(4)]}));
+  await wait(1500);
+  assert.equal(syncs(outage.calls).length, 2, 'a 503 is retried with backoff');
+  assert.equal(outage.context.window.ptCloudStatus().error, '');
+});
+
+test('unsent live changes survive a reload and are sent by the next page load', async () => {
+  const game = liveGame({events: [liveEvent(5)]});
+  const first = boot({page: 'live-game.html', state: liveState([game]), respond: () => ({ok:false, status:503, body:{error:'down'}})});
+  await wait(30);
+  first.context.window.ptCloudQueueLiveGameSave(game);
+  await wait(200);
+  assert.deepEqual(JSON.parse(first.values.get('pt-live-pending-sync-v1')), [GAME]);
+  const second = boot({page: 'live-game.html', state: liveState([JSON.parse(JSON.stringify(game))]), values: first.values, respond: echo});
+  await wait(300);
+  assert.ok(syncs(second.calls).some(c => c.body.game.events.some(e => e.id === id(5))), 'the reloaded page re-sends the waiting entry');
+  assert.deepEqual(JSON.parse(second.values.get('pt-live-pending-sync-v1')), []);
+});
+
+test('a snapshot missing this device\'s entries or undos triggers a send whatever the clocks say', async () => {
+  const shared = liveGame({events: [liveEvent(6)], updatedAt: '2030-01-01T00:00:00.000Z'});
+  const local = liveGame({events: [liveEvent(6), liveEvent(7)], deletedEventIds: [id(8)], updatedAt: '2026-12-04T19:00:00.000Z'});
+  const {calls} = boot({page: 'live-game.html', state: liveState([local]), snapshot: {scope: 'schedule', scheduleRecords: [{payload: {schedule: liveState().schedule, games: [shared]}}]}, respond: echo});
+  await wait(300);
+  const sent = syncs(calls).at(-1);
+  assert.ok(sent, 'the newer server clock must not hide the unsent entry');
+  assert.ok(sent.body.game.events.some(e => e.id === id(7)));
+  assert.ok(sent.body.game.deletedEventIds.includes(id(8)));
+});
+
+test('a reply naming another game id for the same scheduled game re-keys the local game and its own entries', async () => {
+  const values = new Map([['pt-live-own-events-v1', JSON.stringify({[OTHER_GAME]: [id(9)]})]]);
+  const local = liveGame({id: OTHER_GAME, events: [liveEvent(9)]});
+  const state = liveState([local]);
+  const {context, calls} = boot({page: 'live-game.html', state, values, entries: true, respond: call => ({ok:true, body:{ok:true, game: {...call.body.game, id: GAME, events: [liveEvent(10), ...call.body.game.events], updatedAt: new Date().toISOString()}}})});
+  await wait(30);
+  context.window.ptCloudQueueLiveGameSave(local);
+  await wait(400);
+  assert.equal(syncs(calls)[0].body.game.id, OTHER_GAME);
+  assert.deepEqual(plain(state.games.map(g => g.id)), [GAME], 'one game, under the shared id');
+  assert.deepEqual(plain(state.games[0].events.map(e => e.id).sort()), [id(9), id(10)]);
+  assert.deepEqual(JSON.parse(values.get('pt-live-own-events-v1')), {[GAME]: [id(9)]});
+});
+
+test('the merge keeps the edited copy of an entry and unions opponent rosters minus removals', async () => {
+  const {context} = boot({state: liveState()});
+  await wait(30);
+  const opp = n => ({id: `opponent-${id(n)}`, name: 'Opp ' + n, number: String(n % 99)});
+  const edited = liveEvent(11, {type: 'THREE_M', rev: 2, editedAt: '2026-12-04T19:30:00Z'});
+  const local = [liveGame({events: [edited, liveEvent(12, {team: 'opponent', playerId: opp(21).id})], opponentPlayers: [opp(20), opp(21)], deletedOpponentPlayerIds: []})];
+  const remote = [liveGame({events: [liveEvent(11)], opponentPlayers: [opp(20), opp(22)], deletedOpponentPlayerIds: [opp(21).id]})];
+  const [merged] = context.window.ptCloudMergeGames(local, remote);
+  assert.equal(merged.events.find(e => e.id === id(11)).rev, 2, 'a stale copy never undoes a coach edit');
+  assert.deepEqual(plain(merged.opponentPlayers.map(p => p.id)), [opp(20).id, opp(22).id]);
+  assert.ok(!merged.events.some(e => e.id === id(12)), 'entries of a removed opponent player go with the player');
+  assert.ok(!merged.deletedEventIds.includes(id(12)), 'the server tombstones a removed player\'s entries from its own copy, so the device never sends one');
+  // A coach moved entry 23 from opponent 21 to opponent 22. A stale copy still under 21 must not take it away with 21.
+  const [moved] = context.window.ptCloudMergeGames([liveGame({events: [liveEvent(23, {team: 'opponent', playerId: opp(21).id})], deletedOpponentPlayerIds: [opp(21).id]})], [liveGame({events: [liveEvent(23, {team: 'opponent', playerId: opp(22).id, rev: 1})], opponentPlayers: [opp(21), opp(22)]})]);
+  assert.deepEqual(plain(moved.events.map(e => [e.id, e.playerId])), [[id(23), opp(22).id]]);
+  assert.deepEqual(plain(moved.deletedEventIds), []);
+});
+
+test('an open coach page does not push the schedule when only key order or lineup fields differ', async () => {
+  const shared = {id: GAME, scheduleId: SCHED, opponent: 'Herron', date: '2026-12-04', events: [liveEvent(13)], teamScore: 0};
+  const local = {teamScore: 0, events: [liveEvent(13)], date: '2026-12-04', opponent: 'Herron', scheduleId: SCHED, id: GAME, liveLineups: {pt: ['', '', '', '', ''], opponent: ['', '', '', '', '']}, liveActive: null};
+  const state = liveState([local]);
+  const coach = {PTCoachAccess: {isUnlocked: () => true, cloudCredential: () => '232323'}};
+  const {context, calls} = boot({page: 'coach-review.html', state, windowExtra: coach, snapshot: {scope: 'coach', scheduleRecords: [{payload: {schedule: state.schedule, games: [shared]}}]}});
+  await wait(60);
+  context.window.ptCloudQueueSave();
+  await wait(150);
+  assert.equal(calls.filter(c => c.url.includes('action=schedule_sync')).length, 0);
+  state.games[0].hudlUrl = 'https://www.hudl.com/video/1';
+  context.window.ptCloudQueueSave();
+  await wait(150);
+  assert.equal(calls.filter(c => c.url.includes('action=schedule_sync')).length, 1, 'a real coach change still goes up');
+});
+
+test('a coach entry edit sends the code and expected rev, then merges the returned game', async () => {
+  const state = liveState([liveGame({events: [liveEvent(14), liveEvent(15)], teamScore: 0})]);
+  const {context, calls} = boot({page: 'live-game.html', state, entries: true, respond: call => call.url.includes('live_game_event_edit') ? {ok:true, body:{ok:true, game: liveGame({events: [liveEvent(14, {type: 'TWO_M', rev: 1})], deletedEventIds: [id(15)], teamScore: 2})}} : echo(call)});
+  await wait(30);
+  const game = await context.window.ptCloudEditLiveGameEvent({scheduleId: SCHED, gameId: GAME, eventId: id(14), expectedRev: 0, patch: {type: 'TWO_M'}, coachCode: '232323'});
+  const call = calls.find(c => c.url.includes('action=live_game_event_edit'));
+  assert.equal(call.headers['X-Coach-Access-Code'], '232323');
+  assert.deepEqual(call.body, {scheduleId: SCHED, gameId: GAME, eventId: id(14), expectedRev: 0, patch: {type: 'TWO_M'}});
+  assert.equal(game.teamScore, 2);
+  assert.deepEqual(plain(state.games[0].events.map(e => [e.id, e.type, e.rev])), [[id(14), 'TWO_M', 1]]);
+  const refused = boot({page: 'live-game.html', state: liveState([liveGame()]), respond: call => call.url.includes('live_game_event_edit') ? {ok:false, status:409, body:{error:'This entry changed on another device. Reload the entries and try again.'}} : echo(call)});
+  await wait(30);
+  await assert.rejects(refused.context.window.ptCloudEditLiveGameEvent({scheduleId: SCHED, gameId: GAME, eventId: id(14), expectedRev: 0, remove: true, coachCode: 'x'}), error => error.status === 409 && /changed on another device/.test(error.message));
+});
+
+test('a coach edit goes to the shared game id when a flush moves the game there after the dialog opened', async () => {
+  const local = liveGame({id: OTHER_GAME, events: [liveEvent(24)]});
+  const state = liveState([local]);
+  const {context, calls} = boot({page: 'live-game.html', state, entries: true, respond: call => {
+    if (call.url.includes('live_game_sync')) return {ok:true, body:{ok:true, game: {...call.body.game, id: GAME, updatedAt: new Date().toISOString()}}};
+    return call.body.gameId === GAME ? {ok:true, body:{ok:true, game: liveGame({events: [liveEvent(24, {type: 'OREB', rev: 1})]})}} : {ok:false, status:404, body:{error:'Game record was not found'}};
+  }});
+  await wait(30);
+  context.window.ptCloudQueueLiveGameSave(local);
+  await context.window.ptCloudEditLiveGameEvent({scheduleId: SCHED, gameId: OTHER_GAME, eventId: id(24), expectedRev: 0, patch: {type: 'OREB'}, coachCode: '232323'});
+  assert.deepEqual(calls.filter(c => c.url.includes('live_game_event_edit')).map(c => c.body.gameId), [GAME], 'the edit names the id the flush moved the game to');
+  assert.deepEqual(plain(state.games.map(g => [g.id, g.events[0].type])), [[GAME, 'OREB']]);
+});
+
+test('a coach edit refused with 404 under an offline game id refreshes once and is sent under the shared id', async () => {
+  const snapshot = {scope: 'schedule', scheduleRecords: [{payload: {schedule: liveState().schedule, games: []}}]};
+  const state = liveState([{id: OTHER_GAME, scheduleId: SCHED, date: '2026-12-04', opponent: 'Herron', events: []}]);
+  const {context, calls} = boot({page: 'live-game.html', state, snapshot, entries: true, respond: call => call.body.gameId === GAME ? {ok:true, body:{ok:true, game: liveGame({events: [liveEvent(25, {type: 'OREB', rev: 1})]})}} : {ok:false, status:404, body:{error:'Game record was not found'}}});
+  await wait(30);
+  snapshot.scheduleRecords = [{payload: {schedule: liveState().schedule, games: [liveGame({events: [liveEvent(25)]})]}}];
+  await context.window.ptCloudEditLiveGameEvent({scheduleId: SCHED, gameId: OTHER_GAME, eventId: id(25), expectedRev: 0, patch: {type: 'OREB'}, coachCode: '232323'});
+  assert.deepEqual(calls.filter(c => c.url.includes('live_game_event_edit')).map(c => c.body.gameId), [OTHER_GAME, GAME]);
+  assert.deepEqual(plain(state.games.map(g => g.id)), [GAME]);
+  const missing = boot({page: 'live-game.html', state: liveState([liveGame()]), respond: call => call.url.includes('live_game_event_edit') ? {ok:false, status:404, body:{error:'Game record was not found'}} : echo(call)});
+  await wait(30);
+  await assert.rejects(missing.context.window.ptCloudEditLiveGameEvent({scheduleId: SCHED, gameId: GAME, eventId: id(25), expectedRev: 0, remove: true, coachCode: 'x'}), error => error.status === 404);
+  assert.equal(missing.calls.filter(c => c.url.includes('live_game_event_edit')).length, 1, 'no second try when the refresh finds the same id');
+});
+
+test('an undo or opponent removal the server never saw does not resend the game on every refresh', async () => {
+  const opponent = `opponent-${id(26)}`;
+  const shared = liveGame({events: [liveEvent(27)], updatedAt: '2026-12-04T19:10:00.000Z'});
+  const quiet = liveGame({events: [liveEvent(27)], deletedEventIds: [id(28)], deletedOpponentPlayerIds: [opponent]});
+  const idle = boot({page: 'live-game.html', state: liveState([quiet]), snapshot: {scope: 'schedule', scheduleRecords: [{payload: {schedule: liveState().schedule, games: [shared]}}]}, respond: echo});
+  await wait(60);
+  for (let n = 0; n < 3; n++) { for (const fn of idle.windowListeners['pt-coach-unlocked'] || []) await fn(); await wait(200); }
+  assert.equal(syncs(idle.calls).length, 0, 'nothing on this device is missing from the server copy');
+  const undo = boot({page: 'live-game.html', state: liveState([liveGame({events: [], deletedEventIds: [id(27)]})]), snapshot: {scope: 'schedule', scheduleRecords: [{payload: {schedule: liveState().schedule, games: [shared]}}]}, respond: echo});
+  await wait(300);
+  assert.equal(syncs(undo.calls).length, 1, 'an undo of an entry the server holds is still sent');
+  const sharedRoster = liveGame({events: [liveEvent(27)], opponentPlayers: [{id: opponent, name: 'Opp', number: '3'}], updatedAt: '2026-12-04T19:10:00.000Z'});
+  const removal = boot({page: 'live-game.html', state: liveState([liveGame({events: [liveEvent(27)], opponentPlayers: [], deletedOpponentPlayerIds: [opponent]})]), snapshot: {scope: 'schedule', scheduleRecords: [{payload: {schedule: liveState().schedule, games: [sharedRoster]}}]}, respond: echo});
+  await wait(300);
+  assert.equal(syncs(removal.calls).length, 1, 'a removal of an opponent the server lists is still sent');
+});
+
+test('a live sync never carries the final flag or coach-owned box score fields', async () => {
+  const {context, calls} = boot({page: 'live-game.html', state: liveState(), respond: echo});
+  await wait(30);
+  context.window.ptCloudQueueLiveGameSave(liveGame({events: [liveEvent(29)], played: true, final: true, playerStats: [{playerId: PLAYER, pts: 9}], opponentPlayerStats: [], statsImport: {source: 'hudl'}, starters: [PLAYER]}));
+  await wait(300);
+  const body = syncs(calls)[0].body.game;
+  for (const key of ['final', 'playerStats', 'opponentPlayerStats', 'statsImport', 'starters']) assert.equal(key in body, false, key);
+  assert.equal(body.played, true);
+  assert.deepEqual(body.events.map(e => e.id), [id(29)]);
 });

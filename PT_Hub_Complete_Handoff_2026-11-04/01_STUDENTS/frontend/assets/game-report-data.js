@@ -19,6 +19,19 @@
   return two&&three?{made:two.made+three.made,attempts:two.attempts+three.attempts}:null;
  }
  const eventPair=(events,kind)=>{const list=events.filter(e=>kind==='fg'?fieldShots.has(e.type):kind==='three'?/^THREE_[MX]$/.test(e.type):/^FT_[MX]$/.test(e.type));return {made:list.filter(e=>e.type.endsWith('_M')).length,attempts:list.length}};
+ const shotOverrides={fg:{made:'fgMade',attempts:'fgAttempts'},three:{made:'threeMade',attempts:'threeAttempts'},ft:{made:'ftMade',attempts:'ftAttempts'}};
+ const hasOverride=(row,key)=>Object.prototype.hasOwnProperty.call(row?.manualOverrides||{},key);
+ const afterOverride=(row,own,key)=>{const at=Date.parse(row?.manualOverrideAt?.[key]||'');return Number.isFinite(at)?own.filter(event=>event.source==='live-game'&&Date.parse(event.recordedAt||'')>at):[]};
+ // A coach correction replaces one side of a shooting pair; live shots logged after it still count.
+ function shootingPair(row,own,recent,kind,hasLive){
+  const baseline=basePair(row,kind),delta=eventPair(baseline?recent:own,kind),result={};
+  for(const part of ['made','attempts']){
+   const key=shotOverrides[kind][part];
+   if(hasOverride(row,key)){const value=number(row.manualOverrides[key]);result[part]=value===null?null:value+eventPair(afterOverride(row,own,key),kind)[part];continue}
+   result[part]=baseline?baseline[part]+delta[part]:hasLive?delta[part]:null;
+  }
+  return pair(result.made,result.attempts);
+ }
  const newer=(game,event)=>event.source==='live-game'&&Number.isFinite(Date.parse(event.recordedAt))&&Date.parse(event.recordedAt)>Date.parse(game.statsImport?.importedAt||'1970-01-01T00:00:00Z');
  function eventValue(events,key){
   if(eventFields[key])return events.filter(e=>eventFields[key].includes(e.type)).length;
@@ -46,21 +59,18 @@
    const who=roster.find(p=>p.id===id),values={};
    for(const [key,keys] of Object.entries(aliases)){
     const overrideKey=key==='fouls'?'pf':key;
-    if(Object.prototype.hasOwnProperty.call(row?.manualOverrides||{},overrideKey)){
-     const override=number(row.manualOverrides[overrideKey]),overrideAt=Date.parse(row?.manualOverrideAt?.[overrideKey]||''),after=Number.isFinite(overrideAt)?own.filter(event=>event.source==='live-game'&&Date.parse(event.recordedAt||'')>overrideAt):[];
-     values[key]=override===null?null:override+eventValue(after,key);
+    if(hasOverride(row,overrideKey)){
+     const override=number(row.manualOverrides[overrideKey]);
+     values[key]=override===null?null:override+eventValue(afterOverride(row,own,overrideKey),key);
      continue;
     }
     const baseline=read(row,keys);
     const tagged=key==='second'?own.some(e=>typeof e.secondChance==='boolean'):true;
     values[key]=baseline!==null?baseline+eventValue(recent,key):hasLive&&tagged?eventValue(own,key):null;
    }
-   for(const kind of ['fg','three','ft']){
-    const baseline=basePair(row,kind),delta=eventPair(baseline?recent:own,kind);
-    values[kind]=baseline?{made:baseline.made+delta.made,attempts:baseline.attempts+delta.attempts}:hasLive?delta:null;
-   }
-   // Imported shooting can supply points when a PTS column was not provided.
-   if(read(row,aliases.pts)===null&&basePair(row,'fg')&&basePair(row,'three')&&basePair(row,'ft')){
+   for(const kind of ['fg','three','ft'])values[kind]=shootingPair(row,own,recent,kind,hasLive);
+   // Imported shooting can supply points when a PTS column was not provided. A coach PTS correction always wins.
+   if(!hasOverride(row,'pts')&&read(row,aliases.pts)===null&&basePair(row,'fg')&&basePair(row,'three')&&basePair(row,'ft')){
     const fg=basePair(row,'fg'),three=basePair(row,'three'),ft=basePair(row,'ft');
     values.pts=2*fg.made+three.made+ft.made+eventValue(recent,'pts');
    }

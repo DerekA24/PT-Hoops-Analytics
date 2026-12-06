@@ -56,3 +56,38 @@ test('second-chance points require explicit recorded data',()=>{
  value.events[1].secondChance=true;
  assert.equal(build(value,players).pt.totals.second,2);
 });
+
+test('coach shooting corrections replace report pairs and later live shots still count',()=>{
+ const value=game();value.statsImport={importedAt:'2026-11-09T12:00:00Z'};
+ value.playerStats=[{playerId:'pt-1',pts:10,fgMade:4,fgAttempts:8,threeMade:2,threeAttempts:4,ftMade:0,ftAttempts:0,
+  manualOverrides:{fgMade:5,fgAttempts:11,ftAttempts:3},manualOverrideAt:{fgMade:'2026-11-09T14:00:00Z',fgAttempts:'2026-11-09T14:00:00Z',ftAttempts:'2026-11-09T14:00:00Z'}}];
+ value.events=[
+  {playerId:'pt-1',team:'pt',type:'TWO_M',source:'live-game',recordedAt:'2026-11-09T13:00:00Z'},
+  {playerId:'pt-1',team:'pt',type:'THREE_X',source:'live-game',recordedAt:'2026-11-09T15:00:00Z'},
+  {playerId:'pt-1',team:'pt',type:'FT_M',source:'live-game',recordedAt:'2026-11-09T15:00:00Z'},
+ ];
+ const report=build(value,players),player=report.pt.players[0];
+ assert.deepEqual(player.fg,{made:5,attempts:12});
+ assert.deepEqual(player.three,{made:2,attempts:5});
+ assert.deepEqual(player.ft,{made:1,attempts:4});
+ assert.deepEqual(report.pt.totals.fg,{made:5,attempts:12});
+ assert.deepEqual(report.pt.totals.ft,{made:1,attempts:4});
+});
+
+test('a corrected made count without any known attempts leaves the pair unavailable',()=>{
+ const value=game();value.playerStats=[{playerId:'pt-1',manualOverrides:{ftMade:2},manualOverrideAt:{ftMade:'2026-11-09T14:00:00Z'}}];
+ const player=build(value,players).pt.players[0];
+ assert.equal(player.ft,null);assert.equal(player.fg,null);
+});
+
+test('a coach PTS correction is kept when imported shooting pairs exist without a PTS column',()=>{
+ const value=game();value.statsImport={importedAt:'2026-11-09T12:00:00Z'};
+ const row={playerId:'pt-1',fgMade:4,fgAttempts:8,threeMade:1,threeAttempts:3,ftMade:2,ftAttempts:2};
+ value.playerStats=[row];
+ assert.equal(build(value,players).pt.totals.pts,11);
+ value.playerStats=[{...row,manualOverrides:{pts:14},manualOverrideAt:{pts:'2026-11-09T14:00:00Z'}}];
+ value.events=[{playerId:'pt-1',team:'pt',type:'FT_M',source:'live-game',recordedAt:'2026-11-09T15:00:00Z'},{playerId:'pt-1',team:'pt',type:'TWO_M',source:'live-game',recordedAt:'2026-11-09T13:00:00Z'}];
+ const report=build(value,players);
+ assert.equal(report.pt.players[0].pts,15);
+ assert.equal(report.pt.totals.pts,15);
+});

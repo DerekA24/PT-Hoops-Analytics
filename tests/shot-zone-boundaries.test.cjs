@@ -10,7 +10,7 @@ const live=fs.readFileSync(path.join(frontend,'assets','live-game.js'),'utf8');
 const stops=[[12,12],[74,62],[202,191],[422,248],[458,300]];
 const storedY=display=>{for(let i=1;i<stops.length;i++){const a=stops[i-1],b=stops[i];if(display<=b[1])return a[0]+(display-a[1])*(b[0]-a[0])/(b[1]-a[1])}return 458};
 const context=state=>{
- const scope={state,document:{body:{dataset:{}},getElementById:()=>null},dateInRange:()=>true};
+ const scope={state,document:{body:{dataset:{}},getElementById:()=>null},dateInRange:()=>true};scope.window=scope;
  vm.runInNewContext(profiles+'\nglobalThis.zoneAt=courtZoneAt;globalThis.matches=courtShotTypeMatchesZone;globalThis.readSituation=()=>profileRecords({allDates:true,source:"game-situation",player:null});',scope);
  return scope;
 };
@@ -43,7 +43,8 @@ test('normalized Game Situation shots retain their coordinates and gain the corr
  assert.deepEqual(Array.from(records,record=>record.zone),['rim','midCornerLeft','slotLeft']);
  assert.equal(shots[0].y,storedY(80));
  assert.ok(live.includes('courtZoneAt(point.x,point.y)'));
- assert.ok(live.includes('courtShotTypeMatchesZone(action[0],shotZone)'));
+ // Live Game checks the chosen shot type against the tapped zone; the argument name changed when entry moved to typed buttons.
+ assert.match(live,/courtShotTypeMatchesZone\(\w+(?:\[0\])?,shotZone\)/);
 });
 
 test('Live Game and Game Situation accept only the matching 2-point or 3-point outcome',()=>{
