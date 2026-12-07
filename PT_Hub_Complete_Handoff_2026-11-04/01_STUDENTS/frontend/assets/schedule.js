@@ -48,6 +48,10 @@
   }).join(''):'<div class="card"><p>No games scheduled yet. Add a game or import your schedule CSV.</p></div>';
  }
  function scoreFields(){$('scheduleScoreFields').hidden=!$('schedulePlayed').checked}
+ // The result the dialog showed when it opened. Saving a different score or Played state stamps the game with
+ // scheduleEditedAt, so the shared copy takes it even when a Live Game sync changed the game after this page loaded.
+ let shownResult='';
+ const resultFields=()=>JSON.stringify([$('schedulePlayed').checked,String($('scheduleTeamScore').value??'').trim(),String($('scheduleOpponentScore').value??'').trim()]);
  async function openEditor(key=''){
   if(!await requireCoach(key?'Enter the coach access code to edit this game.':'Enter the coach access code to add a game.'))return;
   editPermit=true;
@@ -56,7 +60,18 @@
   $('scheduleGameForm').reset();$('scheduleEditKey').value=key;$('scheduleEditorTitle').textContent=key?'Edit Game':'Add Game';
   $('scheduleGameDate').value=item.date||today();$('scheduleGameTime').value=item.time||game.time||'';$('scheduleGameOpponent').value=item.opponent||'';$('scheduleGameLocation').value=item.location||'Home';$('scheduleHudlUrl').value=item.hudlUrl||game.hudlUrl||'';
   $('schedulePlayed').checked=entry?isPlayed(entry):false;$('scheduleTeamScore').value=game.teamScore??item.teamScore??'';$('scheduleOpponentScore').value=game.opponentScore??game.oppScore??item.opponentScore??'';
-  $('scheduleEditorError').textContent='';scoreFields();$('scheduleGameDialog').showModal();
+  $('scheduleEditorError').textContent='';scoreFields();shownResult=resultFields();$('scheduleGameDialog').showModal();
+ }
+ // Seeded season rows (ids like pt-2026-12-04) never reach the server. Saving one gives it a
+ // shared id so Live Game and the shared schedule accept it; games linked to it follow.
+ const sharedId=id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||''));
+ function promoteSeeded(entry){
+  if(!entry?.schedule||sharedId(entry.schedule.id))return entry;
+  const oldId=entry.schedule.id,row={...entry.schedule,id:uid()};
+  state.schedule=state.schedule.map(item=>item.id===oldId?row:item);
+  state.games=state.games.map(game=>game.scheduleId===oldId?{...game,scheduleId:row.id}:game);
+  const game=entry.game?state.games.find(item=>item.id===entry.game.id)||null:null;
+  return {key:'s:'+row.id,schedule:row,game};
  }
  function ensureGame(entry){
   if(entry.game){if(entry.schedule?.statsCategory==='game-situation'||entry.game.scheduleId==='a6d4920b-6180-4c40-8b0c-8c02d2b10002'||String(entry.game.opponent||'').trim().toLowerCase()==='scrimmage')entry.game.statsCategory='game-situation';return entry.game}
@@ -70,14 +85,15 @@
   const date=$('scheduleGameDate').value,opponent=$('scheduleGameOpponent').value.trim();if(!date||!opponent)return;
   const ownScore=$('scheduleTeamScore').value,opponentScore=$('scheduleOpponentScore').value;
   if($('schedulePlayed').checked&&(ownScore==='')!==(opponentScore==='')){$('scheduleEditorError').textContent='Enter both scores, or leave both blank if the score is not known.';return}
-  const values={date,opponent,time:$('scheduleGameTime').value,location:$('scheduleGameLocation').value,hudlUrl:url};
+  const values={date,opponent,time:$('scheduleGameTime').value,location:$('scheduleGameLocation').value,hudlUrl:url},resultEdited=resultFields()!==shownResult;
   if(gameEntries().some(other=>other.key!==key&&sameGame(other.schedule||other.game,values))){$('scheduleEditorError').textContent='This opponent is already scheduled on that date. Edit the existing game.';return}
-  let target=entry;
+  let target=promoteSeeded(entry);
   if(!target){const schedule={id:uid(),...values};state.schedule.push(schedule);target={key:'s:'+schedule.id,schedule,game:null}}
   if(target.schedule)Object.assign(target.schedule,values);
   if(target.game)Object.assign(target.game,values);
-  if($('schedulePlayed').checked){const game=ensureGame(target);Object.assign(game,values,{played:true,final:true});if(ownScore!==''&&opponentScore!=='')Object.assign(game,{teamScore:Number(ownScore),opponentScore:Number(opponentScore),oppScore:Number(opponentScore)});else{delete game.teamScore;delete game.opponentScore;delete game.oppScore}}
+  if($('schedulePlayed').checked){const game=ensureGame(target);target.game=game;Object.assign(game,values,{played:true,final:true});if(ownScore!==''&&opponentScore!=='')Object.assign(game,{teamScore:Number(ownScore),opponentScore:Number(opponentScore),oppScore:Number(opponentScore)});else{delete game.teamScore;delete game.opponentScore;delete game.oppScore}}
   else if(target.game){target.game.played=false;target.game.final=false;delete target.game.teamScore;delete target.game.opponentScore;delete target.game.oppScore}
+  if(resultEdited&&target.game)target.game.scheduleEditedAt=new Date(window.ptCloudServerNow?.()??Date.now()).toISOString();
   save();$('scheduleGameDialog').close();$('schedulePageStatus').textContent='Game saved.';
  };
  const fields={
@@ -139,7 +155,18 @@
    const errors=[...row.errors];if(!row.playerId)errors.push('Choose a roster player.');if(counts.get(row.playerId)>1)errors.push('This player appears more than once. Use game totals, not period rows.');if(errors.length)valid=false;
    return `<tr><td>${esc(row.name)}</td><td><select data-match-player="${index}" aria-label="Match ${esc(row.name)} to roster"><option value="">Choose player</option>${state.players.map(p=>`<option value="${esc(p.id)}" ${p.id===row.playerId?'selected':''}>#${esc(p.number)} ${esc(p.name)}</option>`).join('')}</select></td><td>${row.stats.pts??'—'}</td><td>${row.stats.minutes===undefined?'—':Number(row.stats.minutes.toFixed(1))}</td><td class="${errors.length?'date-range-error':''}">${errors.length?esc(errors.join(' ')):'Ready'}</td></tr>`;
   }));
-  $('saveHudlImport').disabled=!valid;$('hudlImportStatus').textContent=`${draft.length} player row(s). Saving replaces imported player totals for this game only.`;
+  const corrected=correctedRows();
+  $('saveHudlImport').disabled=!valid;$('hudlImportStatus').textContent=`${draft.length} player row(s). Saving replaces imported player totals for this game only.`+(corrected.length?` Coach corrections on file for ${corrected.map(describeCorrection).join('; ')}. Saving asks whether to keep them.`:'');
+ }
+ // Coach corrections (manualOverrides) on rows this import replaces. A re-import drops them
+ // unless the coach chooses to keep them when saving.
+ function correctedRows(){
+  const game=findEntry(uploadKey)?.game,ids=new Set(draft.map(row=>row.playerId).filter(Boolean));
+  return (Array.isArray(game?.playerStats)?game.playerStats:[]).filter(row=>ids.has(row?.playerId)&&row.manualOverrides&&typeof row.manualOverrides==='object'&&Object.keys(row.manualOverrides).length);
+ }
+ function describeCorrection(row){
+  const player=state.players.find(p=>p.id===row.playerId),name=player?`#${player.number} ${player.name}`:'Removed player';
+  return name+' ('+Object.keys(row.manualOverrides).map(key=>fields[key]?.[0]||key.toUpperCase()).join(', ')+')';
  }
  async function openUpload(key){
   if(!await requireCoach('Enter the coach access code to upload Hudl stats for this game.'))return;
@@ -157,8 +184,11 @@
  $('hudlImportPreview').onchange=e=>{const select=e.target.closest('[data-match-player]');if(!select)return;draft[Number(select.dataset.matchPlayer)].playerId=select.value;renderPreview()};
  $('saveHudlImport').onclick=()=>{
   if(!hudlPermit||$('saveHudlImport').disabled)return;const entry=findEntry(uploadKey);if(!entry){$('hudlImportError').textContent='This game no longer exists.';return}
-  const game=ensureGame(entry);game.playerStats=draft.map(row=>({playerId:row.playerId,...row.stats}));game.played=true;game.statsImport={filename:$('hudlStatsFile').files[0]?.name||'',importedAt:new Date().toISOString(),source:'hudl-csv'};
-  save();$('hudlImportDialog').close();$('schedulePageStatus').textContent=`Stats saved for ${game.opponent}. Game leaderboards and profile graphs are updated.`;
+  const corrected=correctedRows();
+  const keep=corrected.length>0&&confirm(`Keep coach corrections for ${corrected.map(describeCorrection).join('; ')}?\n\nOK keeps those corrections on top of the new Hudl totals. Cancel replaces them with the Hudl numbers.`);
+  const kept=new Map(keep?corrected.map(row=>[row.playerId,{manualOverrides:{...row.manualOverrides},...(row.manualOverrideAt&&typeof row.manualOverrideAt==='object'?{manualOverrideAt:{...row.manualOverrideAt}}:{})}]):[]);
+  const game=ensureGame(promoteSeeded(entry));game.playerStats=draft.map(row=>({playerId:row.playerId,...row.stats,...(kept.get(row.playerId)||{})}));game.played=true;game.statsImport={filename:$('hudlStatsFile').files[0]?.name||'',importedAt:new Date().toISOString(),source:'hudl-csv'};
+  save();$('hudlImportDialog').close();$('schedulePageStatus').textContent=`Stats saved for ${game.opponent}.`+(corrected.length?(keep?' Coach corrections were kept.':' Coach corrections were replaced by the Hudl totals.'):'')+' Game leaderboards and profile graphs are updated.';
  };
  $('addScheduleGame').onclick=()=>openEditor();$('schedulePlayed').onchange=scoreFields;
  document.querySelectorAll('[data-close-dialog]').forEach(button=>button.onclick=()=>$(button.dataset.closeDialog).close());

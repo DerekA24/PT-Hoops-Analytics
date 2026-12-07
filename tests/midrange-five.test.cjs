@@ -9,7 +9,7 @@ test('old midrange makes and misses spread across five zones without changing to
  const players=['a','b','c'].map(id=>({id,name:id}));
  const shooting=Array.from({length:31},(_,i)=>({id:'shot-'+i,playerId:players[i%3].id,type:i%2?'Midrange Low':'Midrange High',attempts:1,makes:i%3===0?1:0,date:'2026-11-10'}));
  const state={players,shooting,court:[],gameSituationShots:[],gameSituations:[],games:[]};
- const context={state,document:{body:{dataset:{profileScope:'team'}},getElementById:()=>null},dateInRange:()=>true};
+ const context={state,document:{body:{dataset:{profileScope:'team'}},getElementById:()=>null},dateInRange:()=>true};context.window=context;
  vm.runInNewContext(source+'\nglobalThis.getRecords=()=>profileRecords({allDates:true,source:"practice",player:null});globalThis.getZone=profileZone;',context);
  const first=context.getRecords(),second=context.getRecords();
  assert.deepEqual(JSON.parse(JSON.stringify(first)),JSON.parse(JSON.stringify(second)));

@@ -5,6 +5,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'PT_Hub_Complete_Handoff_2026-11-04', '01_STUDENTS', 'frontend', 'assets', 'schedule.js'), 'utf8');
+// schedule.js reads the shared game list that app.js defines on every page, so load that block too.
+const app = fs.readFileSync(path.join(__dirname, '..', 'PT_Hub_Complete_Handoff_2026-11-04', '01_STUDENTS', 'frontend', 'assets', 'app.js'), 'utf8');
+const entriesStart = app.indexOf('window.PTScheduleGameEntries=');
+const entriesSource = app.slice(entriesStart, app.indexOf('\n};\n', entriesStart) + 4);
 const fixedNow = '2026-11-10T12:00:00-05:00';
 class FixedDate extends Date {
   constructor(...args) { super(...(args.length ? args : [fixedNow])); }
@@ -25,7 +29,8 @@ function renderSchedule(schedule, games) {
     $:element, esc:value=>String(value),
     setInterval:()=>0,
   };
-  vm.runInNewContext(source, context);
+  context.window = Object.assign(context, context.window);
+  vm.runInNewContext(entriesSource + '\n' + source, context);
   return element('scheduleGameList').innerHTML;
 }
 

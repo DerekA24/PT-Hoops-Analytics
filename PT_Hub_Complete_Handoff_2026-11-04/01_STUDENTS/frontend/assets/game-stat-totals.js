@@ -14,8 +14,16 @@
   {key:'stl',label:'Steals',short:'STL',aliases:['stl','steals'],events:['STL']},
   {key:'blk',label:'Blocks',short:'BLK',aliases:['blk','blocks'],events:['BLK']},
   {key:'pitp',label:'Points in the Paint',short:'PITP',aliases:['pitp','pointsInThePaint'],flag:'inPaint'},
-  {key:'fbp',label:'Fast Break Points',short:'FBP',aliases:['fbp','fastBreakPoints'],flag:'fastBreak'}
+  {key:'fbp',label:'Fast Break Points',short:'FBP',aliases:['fbp','fastBreakPoints'],flag:'fastBreak'},
+  // Shooting splits. override names the coach correction key stored in manualOverrides.
+  {key:'fgm',label:'Field Goals Made',short:'FGM',aliases:['fgMade','fgm','fieldGoalsMade'],parts:['twoMade','threeMade'],events:['TWO_M','THREE_M'],override:'fgMade',shooting:true},
+  {key:'fga',label:'Field Goal Attempts',short:'FGA',aliases:['fgAttempts','fga','fieldGoalsAttempted'],parts:['twoAttempts','threeAttempts'],events:['TWO_M','TWO_X','THREE_M','THREE_X'],override:'fgAttempts',shooting:true},
+  {key:'tpm',label:'Three-Pointers Made',short:'3PM',aliases:['threeMade','tpm','3pm'],events:['THREE_M'],override:'threeMade',shooting:true},
+  {key:'tpa',label:'Three-Point Attempts',short:'3PA',aliases:['threeAttempts','tpa','3pa'],events:['THREE_M','THREE_X'],override:'threeAttempts',shooting:true},
+  {key:'ftm',label:'Free Throws Made',short:'FTM',aliases:['ftMade','ftm'],events:['FT_M'],override:'ftMade',shooting:true},
+  {key:'fta',label:'Free Throw Attempts',short:'FTA',aliases:['ftAttempts','fta'],events:['FT_M','FT_X'],override:'ftAttempts',shooting:true}
  ];
+ const overrideKey=stat=>stat.override||stat.key;
  const normalize=key=>key.toLowerCase().replace(/[^a-z0-9]/g,'');
  function recordedValue(row,stat){
   if(!row)return null;
@@ -25,6 +33,11 @@
    if(value===null||value===undefined||value===''||typeof value==='boolean')continue;
    if(stat.key==='min'&&typeof value==='string'&&/^\d+:[0-5]\d$/.test(value)){const [minutes,seconds]=value.split(':').map(Number);return minutes+seconds/60}
    const number=Number(value);if(Number.isFinite(number)&&number>=0)return number;
+  }
+  // Older imports store two-point and three-point splits without a field-goal column.
+  if(stat.parts){
+   const values=stat.parts.map(part=>recordedValue(row,{key:part,aliases:[part]}));
+   if(values.every(value=>value!==null))return values.reduce((n,value)=>n+value,0);
   }
   return null;
  }
@@ -47,10 +60,11 @@
    else if(typeof row?.started==='boolean')values.gs=Number(row.started);
    else if(Array.isArray(game.starters))values.gs=Number(game.starters.includes(id));
    for(const stat of stats.slice(2)){
-    if(Object.prototype.hasOwnProperty.call(row?.manualOverrides||{},stat.key)){
-     const override=recordedValue({[stat.key]:row.manualOverrides[stat.key]},stat);
+    const correction=overrideKey(stat);
+    if(Object.prototype.hasOwnProperty.call(row?.manualOverrides||{},correction)){
+     const override=recordedValue({[stat.key]:row.manualOverrides[correction]},{...stat,aliases:[stat.key],parts:null});
      if(override!==null){
-      const overrideAt=Date.parse(row?.manualOverrideAt?.[stat.key]||''),after=Number.isFinite(overrideAt)?playerEvents.filter(event=>event.source==='live-game'&&Date.parse(event.recordedAt||'')>overrideAt):[];
+      const overrideAt=Date.parse(row?.manualOverrideAt?.[correction]||''),after=Number.isFinite(overrideAt)?playerEvents.filter(event=>event.source==='live-game'&&Date.parse(event.recordedAt||'')>overrideAt):[];
       let additional=0;
       if(stat.events)additional=after.filter(event=>stat.events.includes(event.type)).length;
       else if(stat.key==='pts')additional=after.reduce((n,event)=>n+points(event),0);
@@ -88,5 +102,5 @@
   }
   return totals;
  }
- root.PTGameStatTotals={stats,gameValues,totalsFor};
+ root.PTGameStatTotals={stats,gameValues,totalsFor,overrideKey};
 })(typeof window==='undefined'?globalThis:window);

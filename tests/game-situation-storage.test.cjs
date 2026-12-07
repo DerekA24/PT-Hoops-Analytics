@@ -8,6 +8,7 @@ const profiles = fs.readFileSync(path.join(__dirname, '..', 'PT_Hub_Complete_Han
 
 function records(state) {
   const context = {state, document: {body:{dataset:{}},getElementById: () => null}, dateInRange: () => true};
+  context.window = context; // In a browser, window is the global object.
   vm.runInNewContext(profiles + '\nglobalThis.readSituationRecords = () => profileRecords({allDates:true,source:"game-situation",player:null});', context);
   return context.readSituationRecords();
 }

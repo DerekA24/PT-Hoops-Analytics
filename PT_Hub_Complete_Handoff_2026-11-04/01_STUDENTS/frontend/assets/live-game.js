@@ -13,6 +13,14 @@
  const selectionKey=situation?'pt-situation-current-session-v1':'pt-live-current-game-v1';let selection=localStorage.getItem(selectionKey)||(situation?'new':''),point={x:250,y:300},busy=false;
  if(situation&&!state.gameSituations.some(session=>'g:'+session.id===selection&&session.date===today()))selection='new';
  const points=event=>({TWO_M:2,THREE_M:3,FT_M:1})[event.type]||0;
+ const entriesApi=situation?null:window.PTLiveGameEntries||null;
+ // Undo and the 'Saved:' line follow the newest entry this device recorded that is still in the game, so another device's entry is never undone here.
+ function undoTarget(game){
+  if(!game)return null;
+  if(situation||!entriesApi){const last=(game.events||[]).at(-1);return last?.source===eventSource?last:null}
+  return entriesApi.undoTarget(game.events,entriesApi.ownIds(entriesApi.readOwn(localStorage),game.id));
+ }
+ const stampNow=()=>new Date(typeof window.ptCloudServerNow==='function'?window.ptCloudServerNow():Date.now()).toISOString();
  const normalize=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]/g,'');
  const isScrimmageGame=game=>game?.statsCategory==='game-situation'||game?.scheduleId==='a6d4920b-6180-4c40-8b0c-8c02d2b10002'||game?.id==='a6d4920b-6180-4c40-8b0c-8c02d2b10002'||(!game?.scheduleId&&normalize(game?.opponent)==='scrimmage');
  function displayGameTime(value){
@@ -55,9 +63,10 @@
   const player=roster(game,'opponent').find(item=>item.id===playerId);if(!player)return;
   const removed=(game.events||[]).filter(event=>event.team==='opponent'&&event.playerId===playerId),removedPoints=removed.reduce((total,event)=>total+points(event),0);
   if(removed.length&&!window.confirm(`Remove ${player.name} and delete ${removed.length} recorded ${removed.length===1?'event':'events'}? The opponent score will be reduced by ${removedPoints} point${removedPoints===1?'':'s'}.`))return;
-  game.deletedEventIds=[...new Set([...(game.deletedEventIds||[]),...removed.map(event=>event.id)])];
+  // The player's entries leave this device's copy without tombstones. The server removes them from its own copy, so an entry a coach already moved to another player stays.
   game.events=(game.events||[]).filter(event=>!(event.team==='opponent'&&event.playerId===playerId));
   game.opponentPlayers=roster(game,'opponent').filter(item=>item.id!==playerId);
+  game.deletedOpponentPlayerIds=[...new Set([...(game.deletedOpponentPlayerIds||[]),playerId])];
   if(Array.isArray(game.opponentPlayerStats))game.opponentPlayerStats=game.opponentPlayerStats.filter(row=>row.playerId!==playerId);
   game.liveLineups={pt:slots(game,'pt'),opponent:slots(game,'opponent').map(id=>id===playerId?'':id)};
   if(game.liveActive?.team==='opponent'&&game.liveActive.playerId===playerId)game.liveActive=null;
@@ -98,15 +107,18 @@
   $('liveRosterNote').innerHTML=state.players.length?'':'Add Park Tudor players in <a href="coach-review.html#roster">Coach Review → Roster</a>.';
   $('liveSelectedPlayer').textContent=active?`${active.team==='pt'?homeName:opponent} · ${playerLabel(active.player)}`:entry?'Choose a player above.':'Select a game and player.';
   $('liveStatButtons').innerHTML=actions.map(([type,label])=>`<button type="button" data-live-stat="${type}" ${!active||busy?'disabled':''} class="${type.endsWith('_M')||type==='FAST_TWO'||type==='FAST_THREE'?'live-make':type.endsWith('_X')?'live-miss':''}${situation&&['DRB','ORB','TO','DRAW_FOUL'].includes(type)?' live-situation-extra':''}"${situation&&['DRB','ORB','TO'].includes(type)?` aria-label="${type==='DRB'?'Defensive Rebounds':type==='ORB'?'Offensive Rebounds':'Turnovers'}"`:''}>${label}</button>`).join('');
-  const last=(game?.events||[]).at(-1),lastPlayer=last?roster(game,last.team==='opponent'?'opponent':'pt').find(p=>p.id===last.playerId):null;
-  $('liveUndo').disabled=!last||last.source!==eventSource;
+  const last=undoTarget(game),lastPlayer=last?roster(game,last.team==='opponent'?'opponent':'pt').find(p=>p.id===last.playerId):null;
+  $('liveUndo').disabled=!last;
+  if($('liveEditEntries'))$('liveEditEntries').disabled=!game||!(game.events||[]).length;
   $('liveUndo').setAttribute('aria-label',last?.type==='RESET_SCORE'?'Undo score reset':last?.type==='RESET_ROSTER'?'Undo roster reset':'Undo last entry');
   if($('liveGenerateReport'))$('liveGenerateReport').disabled=!entry;
-  $('liveLastEntry').textContent=last?.source!==eventSource?'':last.type==='RESET_SCORE'?'Score reset to 0 – 0. Undo restores the previous score.':last.type==='RESET_ROSTER'?'Both on-court lineups cleared. Undo restores them.':`Saved: ${last.team==='opponent'?opponent:homeName} · ${lastPlayer?playerLabel(lastPlayer):last.playerName||'Player'} · ${last.label||last.type} · (${last.x}, ${last.y})`;
+  $('liveLastEntry').textContent=!last?'':last.type==='RESET_SCORE'?'Score reset to 0 – 0. Undo restores the previous score.':last.type==='RESET_ROSTER'?'Both on-court lineups cleared. Undo restores them.':`Saved: ${last.team==='opponent'?opponent:homeName} · ${lastPlayer?playerLabel(lastPlayer):last.playerName||'Player'} · ${entriesApi?entriesApi.typeLabel(last.type,last.fastBreak===true):last.label||last.type} · (${last.x}, ${last.y})`;
+  if($('liveEntriesDialog')?.open)renderEntries();
  }
  function arrangeTabletFooter(){
   const destination=tablet.matches?$('liveScoreFooter'):document.querySelector('.live-last-entry');
   if($('liveUndo').parentElement!==destination)destination.insertBefore($('liveUndo'),tablet.matches?($('liveGenerateReport')||null):null);
+  if($('liveEditEntries')&&$('liveEditEntries').parentElement!==destination)destination.insertBefore($('liveEditEntries'),tablet.matches?($('liveGenerateReport')||null):null);
  }
  document.querySelector('.live-tablet-teams').addEventListener('click',e=>{
   const button=e.target.closest('[data-live-team]');if(!button||button.disabled)return;
@@ -147,8 +159,8 @@
   busy=true;let recorded=false;
   try{
    const before={pt:score(game,'pt'),opponent:score(game,'opponent')};
-   const event={id:uid(),playerId:active.player.id,playerName:active.player.name,team:active.team,type,label:action[1],x:point.x,y:point.y,fastBreak:action[0]==='FAST_TWO'||action[0]==='FAST_THREE',inPaint:type==='TWO_M'&&['rim','floaters'].includes(shotZone),recordedAt:new Date().toISOString(),source:eventSource,shotContext:situation||isScrimmageGame(game)?'game-situation':'game',scoreBefore:before};
-   const events=Array.isArray(game.events)?game.events:[];game.events=events;events.push(event);game.played=true;game.final=false;
+   const event={id:uid(),playerId:active.player.id,playerName:active.player.name,team:active.team,type,label:action[1],x:point.x,y:point.y,fastBreak:action[0]==='FAST_TWO'||action[0]==='FAST_THREE',inPaint:type==='TWO_M'&&['rim','floaters'].includes(shotZone),recordedAt:stampNow(),source:eventSource,shotContext:situation||isScrimmageGame(game)?'game-situation':'game',scoreBefore:before};
+   const events=Array.isArray(game.events)?game.events:[];game.events=events;events.push(event);game.played=true;if(situation)game.final=false;else entriesApi?.remember(localStorage,game.id,event.id);
    if(situation)state.gameSituationShots.push({id:event.id,playerId:event.playerId,date:game.date,type:event.type,x:event.x,y:event.y,recordedAt:event.recordedAt,undone:false});
    game.teamScore=before.pt+(active.team==='pt'?points(event):0);game.opponentScore=before.opponent+(active.team==='opponent'?points(event):0);game.oppScore=game.opponentScore;
    saveGame(game);recorded=true;
@@ -169,12 +181,19 @@
   };
  }
  $('liveUndo').onclick=()=>{
-  const game=selectedEntry()?.game,last=game?.events?.at(-1);if(!last||last.source!==eventSource)return;
-   if(situation&&resetActions.undo(game)){saveGame(game);return}
-   if(!situation)game.deletedEventIds=[...new Set([...(game.deletedEventIds||[]),last.id])];
+  const game=selectedEntry()?.game,last=undoTarget(game);if(!last)return;
+  if(situation){
+   if(resetActions.undo(game)){saveGame(game);return}
    game.events.pop();
-   if(situation){const shot=state.gameSituationShots.find(x=>x.id===last.id);if(shot)shot.undone=true;else state.gameSituationShots.push({id:last.id,playerId:last.playerId,date:game.date,type:last.type,x:last.x,y:last.y,recordedAt:last.recordedAt,undone:true});}
-   game.teamScore=last.scoreBefore?.pt??Math.max(0,score(game,'pt')-(last.team==='opponent'?0:points(last)));game.opponentScore=last.scoreBefore?.opponent??Math.max(0,score(game,'opponent')-(last.team==='opponent'?points(last):0));game.oppScore=game.opponentScore;saveGame(game);
+   const shot=state.gameSituationShots.find(x=>x.id===last.id);if(shot)shot.undone=true;else state.gameSituationShots.push({id:last.id,playerId:last.playerId,date:game.date,type:last.type,x:last.x,y:last.y,recordedAt:last.recordedAt,undone:true});
+   game.teamScore=last.scoreBefore?.pt??Math.max(0,score(game,'pt')-(last.team==='opponent'?0:points(last)));game.opponentScore=last.scoreBefore?.opponent??Math.max(0,score(game,'opponent')-(last.team==='opponent'?points(last):0));game.oppScore=game.opponentScore;saveGame(game);return;
+  }
+  // The undone entry may sit under newer entries from another device, so subtract its points instead of restoring an older score.
+  const lost=points(last),pt=score(game,'pt'),opponent=score(game,'opponent');
+  game.deletedEventIds=[...new Set([...(game.deletedEventIds||[]),last.id])];
+  game.events=(game.events||[]).filter(event=>event.id!==last.id);
+  if(last.team==='opponent'){game.opponentScore=Math.max(0,opponent-lost);game.oppScore=game.opponentScore}else game.teamScore=Math.max(0,pt-lost);
+  saveGame(game);
  };
  if($('liveGenerateReport'))$('liveGenerateReport').onclick=async()=>{
   const entry=selectedEntry();if(!entry)return toast('Select a game before generating a report.');
@@ -212,5 +231,114 @@
   const lineup=slots(game,'opponent'),empty=lineup.indexOf('');if(empty>=0)setLineup(game,'opponent',empty,player.id);
   tabletTeam='opponent';saveGame(game);$('liveOpponentDialog').close();
  };
+ // Coach edits of single entries: a list of the game's entries and an edit dialog. The server checks the coach code and the entry's rev.
+ let entriesTeam='all',entriesHtml='',editing=null,entryReturn=null;
+ const teamOf=event=>event?.team==='opponent'?'opponent':'pt';
+ const opponentLabel=()=>(selectedEntry()?.schedule||selectedEntry()?.game)?.opponent||'Opponent';
+ const teamLabel=team=>team==='opponent'?opponentLabel():homeName;
+ const zoneName=(x,y)=>profileZones.find(item=>item.id===courtZoneAt(x,y))?.name||'Court';
+ const entryPlayer=(game,event)=>roster(game,teamOf(event)).find(player=>player.id===event.playerId);
+ const entryTime=event=>{const time=Date.parse(event?.recordedAt||'');return Number.isFinite(time)?new Date(time).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'}):''};
+ function renderEntries(){
+  const node=$('liveEntriesList'),game=selectedEntry()?.game;if(!node||!entriesApi)return;
+  for(const button of document.querySelectorAll('[data-entries-team]'))button.setAttribute('aria-pressed',String(button.dataset.entriesTeam===entriesTeam));
+  if($('liveEntriesOpponent'))$('liveEntriesOpponent').textContent=opponentLabel();
+  const own=new Set(entriesApi.ownIds(entriesApi.readOwn(localStorage),game?.id)),events=entriesApi.listEntries(game?.events,entriesTeam);
+  const html=events.length?events.map(event=>{
+   const player=entryPlayer(game,event),name=player?playerLabel(player):event.playerName||'Removed player',summary=entriesApi.describe(event,{playerName:name,teamName:teamLabel(teamOf(event))});
+   const where=entriesApi.isShot(event.type)?zoneName(event.x,event.y):'';
+   return `<li class="live-entry-row"><div class="live-entry-main"><strong>${esc(entriesApi.typeLabel(event.type,event.fastBreak===true))}</strong><span>${esc(teamLabel(teamOf(event)))} · ${esc(name)}</span><span class="live-entry-meta">${esc([entryTime(event),where].filter(Boolean).join(' · '))}</span></div><div class="live-entry-badges">${own.has(event.id)?'<span class="live-badge live-badge-own">This device</span>':''}${entriesApi.isEdited(event)?'<span class="live-badge live-badge-edited">Edited</span>':''}</div><button type="button" class="live-entry-edit" data-edit-entry="${esc(event.id)}" aria-label="${esc('Edit '+summary)}">Edit</button></li>`;
+  }).join(''):`<li class="live-entries-empty">${entriesTeam==='all'?'No entries in this game yet. Record a stat and it shows up here.':'No entries for this team yet. Pick the other team or record a stat.'}</li>`;
+  if(html===entriesHtml)return;
+  // A sync can redraw the list while a coach is on an Edit button. Replacing the rows would drop focus to the page, so it goes back to the same entry.
+  const focused=document.activeElement,button=node.contains(focused)?focused.closest?.('[data-edit-entry]'):null;
+  const before=button?editButtons().indexOf(button):-1;
+  entriesHtml=html;node.innerHTML=html;
+  if(button)focusEntry(button.dataset.editEntry,before);
+ }
+ const editButtons=()=>[...($('liveEntriesList')?.querySelectorAll('[data-edit-entry]')||[])];
+ function focusEntry(eventId,index=-1){
+  const buttons=editButtons(),id=entriesApi.focusAfterRedraw(buttons.map(item=>item.dataset.editEntry),eventId,index);
+  const target=buttons.find(item=>item.dataset.editEntry===id)||$('liveEntriesReload');
+  target?.focus?.();
+ }
+ async function refreshEntries(){
+  const entry=selectedEntry(),scheduleId=entry?.game?.scheduleId||entry?.schedule?.id,status=$('liveEntriesStatus');
+  if(!scheduleId||typeof window.ptCloudRefreshLiveGame!=='function')return;
+  status.textContent='Loading the latest entries from every device…';$('liveEntriesReload').disabled=true;
+  let synced=false;
+  try{const result=await Promise.race([window.ptCloudRefreshLiveGame(scheduleId),new Promise(resolve=>setTimeout(()=>resolve(null),8000))]);synced=!!result?.synced}catch{}
+  finally{$('liveEntriesReload').disabled=false}
+  status.textContent=synced?'':'Showing the entries saved on this device. The shared game did not answer, so check the connection and choose Reload entries.';
+  renderEntries();
+ }
+ function openEntries(){
+  const game=selectedEntry()?.game;if(!game||!entriesApi)return toast('Select a game and record an entry first.');
+  entriesHtml='';$('liveEntriesStatus').textContent='';renderEntries();$('liveEntriesDialog').showModal();refreshEntries();
+ }
+ function renderEntrySpot(){
+  if(!editing)return;
+  const shot=entriesApi.isShot($('liveEntryType').value);
+  $('liveEntrySpot').textContent=`Spot: ${zoneName(editing.x,editing.y)} (${editing.x}, ${editing.y})${editing.moved?' · moved to the court dot':''}`;
+  $('liveEntryFastBreak').disabled=!entriesApi.FAST_BREAK_TYPES.has($('liveEntryType').value);
+  if($('liveEntryFastBreak').disabled)$('liveEntryFastBreak').checked=false;
+  $('liveEntrySpotHint').textContent=shot?'Use court dot moves this shot to the green dot. To pick a new spot, choose Cancel, tap the court, and open this entry again.':'This stat does not need a spot, but Use court dot still moves it.';
+ }
+ function openEntry(eventId){
+  const game=selectedEntry()?.game,event=(game?.events||[]).find(item=>item.id===eventId);if(!event)return renderEntries();
+  const team=teamOf(event),players=roster(game,team),known=players.some(player=>player.id===event.playerId);
+  editing={eventId,rev:Number.isInteger(event.rev)?event.rev:0,x:event.x,y:event.y,moved:false,gameId:game.id,scheduleId:game.scheduleId};
+  entryReturn={eventId,index:editButtons().findIndex(item=>item.dataset.editEntry===eventId)};
+  $('liveEntryTitle').textContent=`Edit ${teamLabel(team)} entry`;
+  $('liveEntrySummary').textContent=[entryTime(event),entriesApi.isEdited(event)?'edited before':''].filter(Boolean).join(' · ');
+  $('liveEntryPlayer').innerHTML=(known?'':`<option value="${esc(event.playerId)}">${esc(event.playerName||'Removed player')}</option>`)+players.map(player=>`<option value="${esc(player.id)}">${esc(playerLabel(player))}</option>`).join('');
+  $('liveEntryPlayer').value=event.playerId;
+  $('liveEntryType').innerHTML=entriesApi.TYPES.map(([type,label])=>`<option value="${esc(type)}">${esc(label)}</option>`).join('');
+  $('liveEntryType').value=event.type;$('liveEntryFastBreak').checked=event.fastBreak===true;
+  const unlocked=!!window.PTCoachAccess?.isUnlocked?.();$('liveEntryCodeWrap').hidden=unlocked;$('liveEntryCode').value='';
+  $('liveEntryStatus').textContent='';setEntryBusy(false);renderEntrySpot();$('liveEntryDialog').showModal();
+ }
+ function setEntryBusy(value){for(const id of ['liveEntrySave','liveEntryDelete','liveEntryCancel','liveEntryUseDot'])if($(id))$(id).disabled=value}
+ function entryError(error){
+  if(error?.status===409)return error.message;
+  if(error?.status===401||error?.status===403)return 'The coach access code was not accepted. Check the code and try again.';
+  if(error?.status===404)return `The shared game has no record of this game yet (${String(error.message||'not found').replace(/\.$/,'')}). Choose Cancel, choose Reload entries, and try the edit again.`;
+  if(error?.status===400)return `The shared game refused this change: ${String(error.message||'no reason given').trim().replace(/[\s.]+$/,'')}.`;
+  if(error?.local)return error.message;
+  return `The change was not saved because the shared game did not answer (${String(error?.message||'no reply').replace(/\.$/,'')}). Check the connection and try again.`;
+ }
+ async function submitEntry(remove){
+  const game=selectedEntry()?.game,event=(game?.events||[]).find(item=>item.id===editing?.eventId),status=$('liveEntryStatus');
+  if(!editing||!event){status.textContent='This entry is no longer in the game. Choose Cancel and reload the entries.';return}
+  let patch=null;
+  if(!remove){const built=entriesApi.buildPatch(event,{playerId:$('liveEntryPlayer').value,type:$('liveEntryType').value,fastBreak:$('liveEntryFastBreak').checked,x:editing.x,y:editing.y},{zoneAt:courtZoneAt,matchesZone:courtShotTypeMatchesZone});if(built.error){status.textContent=built.error;return}patch=built.patch}
+  const typed=$('liveEntryCodeWrap').hidden?'':$('liveEntryCode').value.trim(),unlocked=!!window.PTCoachAccess?.isUnlocked?.(),coachCode=typed||(unlocked?window.PTCoachAccess.cloudCredential():'');
+  if(!coachCode){status.textContent='Enter the coach access code to save this change.';$('liveEntryCode').focus?.();return}
+  if(remove&&!window.confirm(`Delete this entry from the shared game? ${entriesApi.describe(event,{playerName:entryPlayer(game,event)?playerLabel(entryPlayer(game,event)):event.playerName,teamName:teamLabel(teamOf(event))})}`))return;
+  if(typeof window.ptCloudEditLiveGameEvent!=='function'){status.textContent='The shared game service did not load. Reload the page and try again.';return}
+  setEntryBusy(true);status.textContent=remove?'Deleting the entry…':'Saving the change…';
+  try{
+   // The current game id, since a sync may have moved this game to the shared id after the dialog opened.
+   await window.ptCloudEditLiveGameEvent({scheduleId:game.scheduleId||editing.scheduleId,gameId:game.id,eventId:editing.eventId,expectedRev:editing.rev,patch,remove:!!remove,coachCode});
+   editing=null;$('liveEntryDialog').close();toast(remove?'Entry deleted from the shared game.':'Entry updated in the shared game.');render();renderEntries();
+  }catch(error){status.textContent=entryError(error);if(error?.status===401||error?.status===403){$('liveEntryCodeWrap').hidden=false;$('liveEntryCode').focus?.()}}
+  finally{setEntryBusy(false)}
+ }
+ if($('liveEditEntries')&&entriesApi){
+  $('liveEditEntries').onclick=openEntries;
+  $('liveEntriesClose').onclick=()=>$('liveEntriesDialog').close();
+  $('liveEntriesReload').onclick=()=>refreshEntries();
+  $('liveEntriesDialog').onclick=e=>{
+   const filter=e.target.closest?.('[data-entries-team]');if(filter){entriesTeam=filter.dataset.entriesTeam;renderEntries();return}
+   const edit=e.target.closest?.('[data-edit-entry]');if(edit)openEntry(edit.dataset.editEntry);
+  };
+  // The list may have redrawn while the edit dialog was open, so the browser's own focus return can point at a removed button.
+  $('liveEntryDialog').addEventListener('close',()=>{const back=entryReturn;entryReturn=null;if(back&&$('liveEntriesDialog').open)focusEntry(back.eventId,back.index)});
+  $('liveEntryType').onchange=renderEntrySpot;
+  $('liveEntryUseDot').onclick=()=>{if(!editing)return;editing={...editing,x:point.x,y:point.y,moved:true};$('liveEntryStatus').textContent='';renderEntrySpot()};
+  $('liveEntryCancel').onclick=()=>{editing=null;$('liveEntryDialog').close()};
+  $('liveEntryDelete').onclick=()=>submitEntry(true);
+  $('liveEntryForm').onsubmit=e=>{e.preventDefault();submitEntry(false)};
+ }
  window.renderLiveGame=render;if(!situation)window.seedSeasonSchedule?.();render();
 })();

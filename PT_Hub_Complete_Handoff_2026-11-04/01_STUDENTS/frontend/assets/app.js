@@ -17,20 +17,29 @@ function readStoredState(){for(const key of [KEY,SAFETY_KEY]){try{const parsed=J
 let state=normalizeState(readStoredState());
 // Use one canonical list in Schedule and Live Game so duplicate schedule rows
 // and matching game records never appear as separate games in either tab.
-window.PTScheduleGameEntries=()=>{
+// Seeded season rows use readable ids like pt-2026-12-04 that the server never
+// accepts. A shared (UUID) row or game for the same date and opponent replaces
+// the seeded row, and Live Game entry never offers a seeded row at all.
+window.PTScheduleGameEntries=(options={})=>{
+ const liveEntry=options?.liveEntry??(typeof document!=='undefined'&&document.body?.dataset?.page==='live-game');
  const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+ const isShared=id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||''));
  const sameGame=(a,b)=>a.date===b.date&&normalize(a.opponent)===normalize(b.opponent);
- const used=new Set(),scheduleIds=new Set(state.schedule.map(item=>item.id));
- const entries=state.schedule.map(schedule=>{
-  const game=state.games.find(item=>!used.has(item.id)&&(item.scheduleId===schedule.id||item.id===schedule.id))||state.games.find(item=>!used.has(item.id)&&sameGame(item,schedule)&&(!item.scheduleId||!scheduleIds.has(item.scheduleId)));
+ const sharedRows=state.schedule.filter(item=>isShared(item.id)),sharedGames=state.games.filter(game=>isShared(game.scheduleId));
+ const schedule=state.schedule.filter(item=>isShared(item.id)||!liveEntry&&!sharedRows.some(row=>sameGame(row,item))&&!sharedGames.some(game=>sameGame(game,item)));
+ const games=liveEntry?state.games.filter(game=>!game.scheduleId||isShared(game.scheduleId)):state.games;
+ const used=new Set(),scheduleIds=new Set(schedule.map(item=>item.id));
+ const entries=schedule.map(row=>{
+  const game=games.find(item=>!used.has(item.id)&&(item.scheduleId===row.id||item.id===row.id))||games.find(item=>!used.has(item.id)&&sameGame(item,row)&&(!item.scheduleId||!scheduleIds.has(item.scheduleId)));
   if(game)used.add(game.id);
-  return {key:'s:'+schedule.id,schedule,game};
+  return {key:'s:'+row.id,schedule:row,game};
  });
- for(const game of state.games)if(!used.has(game.id))entries.push({key:'g:'+game.id,game,schedule:null});
+ for(const game of games)if(!used.has(game.id))entries.push({key:'g:'+game.id,game,schedule:null});
+ const rank=entry=>(entry.game?2:0)+(isShared(entry.schedule?.id||entry.game?.scheduleId)?1:0);
  const distinct=new Map();
  for(const entry of entries){
   const item=entry.schedule||entry.game,key=[item.date||'',normalize(item.opponent),item.time||'',item.location||''].join('|'),prior=distinct.get(key);
-  if(!prior||entry.game&&!prior.game)distinct.set(key,entry);
+  if(!prior||rank(entry)>rank(prior))distinct.set(key,entry);
  }
  return [...distinct.values()].sort((a,b)=>String((a.schedule||a.game).date||'').localeCompare(String((b.schedule||b.game).date||''))||String((a.schedule||a.game).time||'').localeCompare(String((b.schedule||b.game).time||'')));
 };
@@ -240,6 +249,8 @@ function renderLeaderboards(){if(!$('leaderboards'))return;
 }
 function coachRows(){const p=$('coachPlayer').value,t=$('coachCategory').value,q=String($('coachPlayerSearch')?.value||'').trim().toLowerCase(),jersey=String($('coachJerseySearch')?.value||'').trim().replace(/^#/,'');return state.shooting.filter(x=>{const player=state.players.find(item=>item.id===x.playerId);return (!p||x.playerId===p)&&(!q||playerName(x.playerId).toLowerCase().includes(q))&&(!jersey||String(player?.number??'').trim()===jersey)&&dateInRange(x.date,'coach')&&(!t||x.type===t)}).slice().sort((a,b)=>String(b.recordedAt||b.date).localeCompare(String(a.recordedAt||a.date)))}
 const coachExpandedGroups=new Set();
+// Day and player sections the coach opened stay open when a sync or filter change redraws the list.
+const coachOpenDetails=new Set();
 function coachGroups(){return window.PTCoachSubmissions.group(coachRows())}
 function practiceTimestamp(record){
  const raw=record.recordedAt||record.created_at;
@@ -260,7 +271,7 @@ function coachGroupRow(group){
  const shots=table(['Recorded At','Makes','Misses','Attempts','Actions'],group.records.map(x=>`<tr><td>${practiceTimestamp(x)}</td><td>${Number(x.makes)||0}</td><td>${Math.max(0,(Number(x.attempts)||0)-(Number(x.makes)||0))}</td><td>${Number(x.attempts)||0}</td><td><button data-coach-edit="${esc(x.id)}">Edit</button> <button data-coach-delete="${esc(x.id)}">Delete</button></td></tr>`));
  return summary+`<tr><td colspan="9"><div class="coach-group-shots"><strong>${group.records.length} saved ${group.records.length===1?'record':'records'}</strong>${shots}</div></td></tr>`;
 }
-function renderCoachReview(){if(!$('coach'))return;dateRangeValid('coach');const recovery=$('coachRecovery');if(recovery)recovery.style.display=state.players.length?'none':'block';const old=$('coachPlayer').value;refreshOptions('coachPlayer');if(old&&state.players.some(x=>x.id===old))$('coachPlayer').value=old;syncFilterSelect('coachCategory',getDrillTypes());const rows=coachRows(),groups=window.PTCoachSubmissions.group(rows),days=new Map();for(const group of groups){if(!days.has(group.date))days.set(group.date,[]);days.get(group.date).push(group)}const dayMarkup=[...days].sort(([a],[b])=>String(b).localeCompare(String(a))).map(([date,dayGroups])=>{const byPlayer=new Map();for(const group of dayGroups){if(!byPlayer.has(group.playerId))byPlayer.set(group.playerId,[]);byPlayer.get(group.playerId).push(group)}const makes=dayGroups.reduce((sum,g)=>sum+g.makes,0),attempts=dayGroups.reduce((sum,g)=>sum+g.attempts,0);const playerMarkup=[...byPlayer].sort(([,a],[,b])=>playerName(a[0].playerId).localeCompare(playerName(b[0].playerId))).map(([playerId,playerGroups])=>{const pm=playerGroups.reduce((sum,g)=>sum+g.makes,0),pa=playerGroups.reduce((sum,g)=>sum+g.attempts,0);return `<details class="coach-day-player"><summary><strong>${esc(playerName(playerId))}</strong><span>${pm} makes · ${pa-pm} misses · ${pa} attempts</span></summary>${table(['Date','Recorded At','Athlete','Drill','Detail','Makes','Misses','Attempts','Actions'],playerGroups.map(coachGroupRow))}</details>`}).join('');return `<details class="coach-day"><summary><strong>${esc(date)}</strong><span>${dayGroups.length} groups · ${makes} makes · ${attempts-makes} misses · ${attempts} attempts</span></summary><div class="coach-day-players">${playerMarkup}</div></details>`}).join('');$('coachEntries').innerHTML='<h3>Individual Submissions ('+groups.length+' groups · '+rows.length+' records)</h3><p class="muted">Open a day to see players and their makes and misses. Open a player for drill totals. Edit Totals changes a group; Show Shots opens individual records for single-shot edits or deletion. Corrections and deletions appear in Correction History.</p>'+(groups.length?`<div class="coach-days">${dayMarkup}</div>`:'<p class="muted">No shooting submissions match these filters. Select Clear Filters to see all records. If this is a new HTML file, use Backup to import your JSON data first.</p>');
+function renderCoachReview(){if(!$('coach'))return;dateRangeValid('coach');const recovery=$('coachRecovery');if(recovery)recovery.style.display=state.players.length?'none':'block';const old=$('coachPlayer').value;refreshOptions('coachPlayer');if(old&&state.players.some(x=>x.id===old))$('coachPlayer').value=old;syncFilterSelect('coachCategory',getDrillTypes());const rows=coachRows(),groups=window.PTCoachSubmissions.group(rows),days=new Map();for(const group of groups){if(!days.has(group.date))days.set(group.date,[]);days.get(group.date).push(group)}const dayMarkup=[...days].sort(([a],[b])=>String(b).localeCompare(String(a))).map(([date,dayGroups])=>{const byPlayer=new Map();for(const group of dayGroups){if(!byPlayer.has(group.playerId))byPlayer.set(group.playerId,[]);byPlayer.get(group.playerId).push(group)}const makes=dayGroups.reduce((sum,g)=>sum+g.makes,0),attempts=dayGroups.reduce((sum,g)=>sum+g.attempts,0);const playerMarkup=[...byPlayer].sort(([,a],[,b])=>playerName(a[0].playerId).localeCompare(playerName(b[0].playerId))).map(([playerId,playerGroups])=>{const pm=playerGroups.reduce((sum,g)=>sum+g.makes,0),pa=playerGroups.reduce((sum,g)=>sum+g.attempts,0);const openKey='player:'+date+'|'+playerId;return `<details class="coach-day-player" data-coach-open-key="${esc(openKey)}"${coachOpenDetails.has(openKey)?' open':''}><summary><strong>${esc(playerName(playerId))}</strong><span>${pm} makes · ${pa-pm} misses · ${pa} attempts</span></summary>${table(['Date','Recorded At','Athlete','Drill','Detail','Makes','Misses','Attempts','Actions'],playerGroups.map(coachGroupRow))}</details>`}).join('');const dayKey='day:'+date;return `<details class="coach-day" data-coach-open-key="${esc(dayKey)}"${coachOpenDetails.has(dayKey)?' open':''}><summary><strong>${esc(date)}</strong><span>${dayGroups.length} groups · ${makes} makes · ${attempts-makes} misses · ${attempts} attempts</span></summary><div class="coach-day-players">${playerMarkup}</div></details>`}).join('');$('coachEntries').innerHTML='<h3>Individual Submissions ('+groups.length+' groups · '+rows.length+' records)</h3><p class="muted">Open a day to see players and their makes and misses. Open a player for drill totals. Edit Totals changes a group; Show Shots opens individual records for single-shot edits or deletion. Corrections and deletions appear in Correction History.</p>'+(groups.length?`<div class="coach-days">${dayMarkup}</div>`:'<p class="muted">No shooting submissions match these filters. Select Clear Filters to see all records. If this is a new HTML file, use Backup to import your JSON data first.</p>');
  $('coachAudit').innerHTML=state.corrections.length?table(['When','Action','Athlete','Reason','Before','After'],state.corrections.slice().reverse().slice(0,75).map(x=>`<tr><td>${esc(x.at)}</td><td>${esc(x.action)}</td><td>${esc(x.player)}</td><td>${esc(x.reason)}</td><td>${esc(x.before)}</td><td>${esc(x.after)}</td></tr>`)):'<p class="muted">No corrections recorded.</p>';
 }
 function describeShot(x){return x?`${x.date} | ${x.type} | ${x.drill||''} | ${x.makes}/${x.attempts}`:'Deleted'}
@@ -384,7 +395,9 @@ if($('boardManageRows')){$('boardManageRows').addEventListener('click',e=>{
  }
 });}
 if($('boardRestoreAll')){$('boardRestoreAll').addEventListener('click',()=>{if(!state.hiddenBoards.length){toast('All boards already visible');return}state.hiddenBoards=[];save();toast('All boards restored')});}
-if($('coachEntries')){$('coachEntries').addEventListener('click',e=>{const groupEdit=e.target.closest('[data-coach-edit-group]'),toggle=e.target.closest('[data-coach-toggle-group]'),edit=e.target.closest('[data-coach-edit]'),del=e.target.closest('[data-coach-delete]');if(groupEdit)coachEditGroup(groupEdit.dataset.coachEditGroup);else if(toggle){const key=toggle.dataset.coachToggleGroup;if(coachExpandedGroups.has(key))coachExpandedGroups.delete(key);else coachExpandedGroups.add(key);renderCoachReview()}else if(edit)coachEdit(edit.dataset.coachEdit,false);else if(del)coachEdit(del.dataset.coachDelete,true)});}
+function focusCoachToggle(key){const button=[...($('coachEntries')?.querySelectorAll?.('[data-coach-toggle-group]')||[])].find(node=>node.dataset.coachToggleGroup===key);button?.focus?.()}
+if($('coachEntries')){$('coachEntries').addEventListener('toggle',e=>{const node=e.target,key=node?.dataset?.coachOpenKey;if(!key)return;if(node.open)coachOpenDetails.add(key);else coachOpenDetails.delete(key)},true);}
+if($('coachEntries')){$('coachEntries').addEventListener('click',e=>{const groupEdit=e.target.closest('[data-coach-edit-group]'),toggle=e.target.closest('[data-coach-toggle-group]'),edit=e.target.closest('[data-coach-edit]'),del=e.target.closest('[data-coach-delete]');if(groupEdit)coachEditGroup(groupEdit.dataset.coachEditGroup);else if(toggle){const key=toggle.dataset.coachToggleGroup;if(coachExpandedGroups.has(key))coachExpandedGroups.delete(key);else coachExpandedGroups.add(key);renderCoachReview();focusCoachToggle(key)}else if(edit)coachEdit(edit.dataset.coachEdit,false);else if(del)coachEdit(del.dataset.coachDelete,true)});}
 $('coachPlayerSearch')?.addEventListener('input',renderCoachReview);$('coachJerseySearch')?.addEventListener('input',renderCoachReview);
 for(const id of ['coachPlayer','coachStartDate','coachEndDate','coachCategory'])$(id)?.addEventListener('change',renderCoachReview);
 if($('coachClear')&&$('coachPlayer')&&$('coachStartDate')&&$('coachCategory')){$('coachClear').onclick=()=>{if($('coachPlayerSearch'))$('coachPlayerSearch').value='';if($('coachJerseySearch'))$('coachJerseySearch').value='';$('coachPlayer').value='';$('coachStartDate').value='';$('coachEndDate').value='';$('coachCategory').value='';renderCoachReview()};}

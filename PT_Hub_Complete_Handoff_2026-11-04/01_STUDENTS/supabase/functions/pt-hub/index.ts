@@ -1,4 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.0";
+import { buildLiveEventPatch, editableLiveEvent, liveEventEditFailure, liveEventRev, OPPONENT_PLAYER_ID, parseLiveEventEdit } from "./live-event-edit.ts";
+import { liveSyncFailure } from "./live-sync.ts";
 const url=Deno.env.get("SUPABASE_URL")!,secret=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const db=createClient(url,secret,{auth:{persistSession:false}});
 const SHOT_TYPES=["TWO_M","TWO_X","THREE_M","THREE_X","FT_M","FT_X"];
@@ -224,7 +226,7 @@ Deno.serve(async req=>{
   const denied=await verifyCoach(req,network,perDevice?device.toLowerCase():"");
   if(denied)return fail(denied.error,denied.status);
   const scheduleId=str(body.scheduleId),gameId=str(body.gameId),playerId=str(body.playerId),patch=asRecord(body.patch);
-  const editableStats=new Set(["pf","pts","orb","drb","ast","to","stl","blk","pitp","fbp"]);
+  const editableStats=new Set(["pf","pts","orb","drb","ast","to","stl","blk","pitp","fbp","fgMade","fgAttempts","threeMade","threeAttempts","ftMade","ftAttempts"]);
   if(!uuid.test(scheduleId)||!uuid.test(gameId)||!uuid.test(playerId)||!Object.keys(patch).length||Object.keys(patch).some(key=>!editableStats.has(key)))return fail("Invalid player game stats edit");
   for(const value of Object.values(patch))if(value!==null&&(!Number.isInteger(value)||Number(value)<0||Number(value)>999))return fail("Player stats must be whole numbers from 0 to 999");
   const {data:stored,error:readError}=await db.from("pt_schedule_records").select("payload").eq("id",SCHEDULE_RECORD_ID).maybeSingle();
@@ -241,7 +243,41 @@ Deno.serve(async req=>{
   const started=Array.isArray(game.starters)&&game.starters.includes(playerId);
   if(!hasPlayerStats&&!hasEvents&&!started)return fail("Player is not recorded in this game",400);
   const {data:updatedGame,error:updateError}=await db.rpc("pt_hub_patch_live_game_player_stats",{p_schedule_id:scheduleId,p_game_id:gameId,p_player_id:playerId,p_patch:patch});
-  if(updateError)return fail("Player stats could not be saved",500);
+  if(updateError)return /PTHUB_INVALID_SPLITS/.test(updateError.message||"")?fail("Made shots cannot exceed attempts, and threes cannot exceed field goals."):fail("Player stats could not be saved",500);
+  return ok({ok:true,game:updatedGame});
+ }
+ // Coach edit or removal of one Live Game entry. The database checks expectedRev under the row lock,
+ // so an edit made from an old copy is refused instead of overwriting a newer one.
+ if(req.method==="POST"&&action==="live_game_event_edit"){
+  const denied=await verifyCoach(req,network,perDevice?device.toLowerCase():"");
+  if(denied)return fail(denied.error,denied.status);
+  const parsed=parseLiveEventEdit(body);
+  if(!parsed.ok)return fail(parsed.error);
+  const {scheduleId,gameId,eventId,expectedRev,remove,patch}=parsed.value;
+  const {data:stored,error:readError}=await db.from("pt_schedule_records").select("payload").eq("id",SCHEDULE_RECORD_ID).maybeSingle();
+  if(readError)return fail("Live Game could not be loaded",500);
+  if(!stored?.payload||typeof stored.payload!=="object")return fail("Shared schedule is not configured",503);
+  const payload=asRecord(stored.payload),games=(Array.isArray(payload.games)?payload.games:[]).map(asRecord);
+  const game=games.find(item=>item.id===gameId&&item.scheduleId===scheduleId);
+  if(!game)return fail("Game record was not found",404);
+  const deleted=new Set((Array.isArray(game.deletedEventIds)?game.deletedEventIds:[]).map(String));
+  const event=(Array.isArray(game.events)?game.events:[]).map(asRecord).find(item=>item.id===eventId);
+  if(!event||deleted.has(eventId))return fail(liveEventEditFailure("PTHUB_ENTRY_GONE").error,409);
+  if(liveEventRev(event)!==expectedRev)return fail(liveEventEditFailure("PTHUB_ENTRY_CHANGED").error,409);
+  if(!editableLiveEvent(event))return fail("This entry cannot be edited");
+  let rpcPatch:Record<string,unknown>={};
+  if(!remove){
+   const teamPlayers=new Map<string,string>(),removedOpponents=new Set<string>();
+   if(patch.playerId!==undefined&&patch.playerId!==event.playerId){
+    if(event.team==="pt"&&uuid.test(patch.playerId)){const {data,error}=await db.from("pt_players").select("id,full_name").eq("id",patch.playerId).eq("active",true).maybeSingle();if(error)return fail("Roster could not be loaded",500);if(data)teamPlayers.set(String(data.id),cleanText(data.full_name,100))}
+    if(event.team==="opponent"){for(const id of Array.isArray(game.deletedOpponentPlayerIds)?game.deletedOpponentPlayerIds:[])removedOpponents.add(String(id));for(const player of (Array.isArray(game.opponentPlayers)?game.opponentPlayers:[]).map(asRecord))if(typeof player.id==="string"&&!removedOpponents.has(player.id))teamPlayers.set(player.id,cleanText(player.name,100))}
+   }
+   const built=buildLiveEventPatch(event,patch,teamPlayers,removedOpponents);
+   if(!built.ok)return fail(built.error);
+   rpcPatch={...built.value};
+  }
+  const {data:updatedGame,error:editError}=await db.rpc("pt_hub_edit_live_game_event",{p_schedule_id:scheduleId,p_game_id:gameId,p_event_id:eventId,p_expected_rev:expectedRev,p_patch:rpcPatch,p_delete:remove});
+  if(editError){const failure=liveEventEditFailure(editError.message||"");if(failure.status===500)console.error("pt-hub live entry edit failed",editError.message);return fail(failure.error,failure.status)}
   return ok({ok:true,game:updatedGame});
  }
  // Courtside uploads arrive as batches: one request per device per flush instead of one per tap. The single-record forms stay for older cached pages.
@@ -316,17 +352,29 @@ Deno.serve(async req=>{
   const payload=asRecord(stored.payload),schedule=Array.isArray(payload.schedule)?payload.schedule.map(asRecord):[],games=Array.isArray(payload.games)?payload.games.map(asRecord):[];
   const scheduled=schedule.find(item=>item.id===scheduleId);
   if(!scheduled)return fail("Game is not on the shared schedule",404);
+  // A device that started this game under another id merges into the stored game; the reply carries the stored id.
   const existing=games.find(item=>item.scheduleId===scheduleId);
-  if(existing&&existing.id!==gameId)return fail("Game record does not match the scheduled game",409);
-  const opponentPlayersRaw=Array.isArray(incoming.opponentPlayers)?incoming.opponentPlayers:existing&&Array.isArray(existing.opponentPlayers)?existing.opponentPlayers:[];
+  if(games.some(item=>item.id===gameId&&item.scheduleId!==scheduleId))return fail("Game record does not match the scheduled game",409);
+  if(incoming.opponentPlayers!==undefined&&!Array.isArray(incoming.opponentPlayers))return fail("Invalid opponent roster");
+  const opponentPlayersRaw=Array.isArray(incoming.opponentPlayers)?incoming.opponentPlayers:[];
   if(opponentPlayersRaw.length>50)return fail("Opponent roster is too large");
   const opponentPlayers:Record<string,unknown>[]=[];
   for(const value of opponentPlayersRaw){
    const player=asRecord(value),playerId=str(player.id),name=cleanText(player.name,100),number=player.number===undefined||player.number===""?"":String(player.number);
-   if(!/^opponent-[0-9a-f-]{36}$/i.test(playerId)||name.length<1||number!==""&&!/^\d{1,2}$/.test(number))return fail("Invalid opponent roster entry");
+   if(!OPPONENT_PLAYER_ID.test(playerId)||name.length<1||number!==""&&!/^\d{1,2}$/.test(number))return fail("Invalid opponent roster entry");
    opponentPlayers.push({id:playerId,name,number});
   }
-  const opponentIds=new Set(opponentPlayers.map(player=>str(player.id))),eventTypes=new Set([...SHOT_TYPES,"DRAW_FOUL","OREB","DREB","AST","TO","STL","BLK","FOUL"]),cleanEvents:Record<string,unknown>[]=[],parkPlayerIds=new Set<string>();
+  const removedOpponentsRaw=incoming.deletedOpponentPlayerIds===undefined?[]:incoming.deletedOpponentPlayerIds;
+  if(!Array.isArray(removedOpponentsRaw)||removedOpponentsRaw.length>500||removedOpponentsRaw.some(id=>typeof id!=="string"||!OPPONENT_PLAYER_ID.test(id)))return fail("Invalid removed opponent list");
+  // The database stores a removal only for a player the stored game holds, judged under its lock; other removals apply to this request alone.
+  const removedOpponents=[...new Set(removedOpponentsRaw as string[])];
+  // The database unions the rosters, so an entry may name an opponent from either copy, or one being removed.
+  const storedOpponentIds=(existing&&Array.isArray(existing.opponentPlayers)?existing.opponentPlayers:[]).map(player=>str(asRecord(player).id));
+  const storedRemoved=existing&&Array.isArray(existing.deletedOpponentPlayerIds)?existing.deletedOpponentPlayerIds.map(String):[];
+  const opponentIds=new Set([...storedOpponentIds,...opponentPlayers.map(player=>str(player.id))].filter(Boolean)),knownOpponentIds=new Set([...opponentIds,...storedRemoved,...removedOpponents]);
+  // Entries the server already holds keep the stored copy, so only new entries are checked against the rosters.
+  const storedEventIds=new Set([...(existing&&Array.isArray(existing.events)?existing.events:[]).map(event=>str(asRecord(event).id)),...(existing&&Array.isArray(existing.deletedEventIds)?existing.deletedEventIds.map(String):[])]);
+  const eventTypes=new Set([...SHOT_TYPES,"DRAW_FOUL","OREB","DREB","AST","TO","STL","BLK","FOUL"]),cleanEvents:Record<string,unknown>[]=[],parkPlayerIds=new Set<string>();
   const allowedReset=(event:Record<string,unknown>)=>event.type==="RESET_SCORE"||event.type==="RESET_ROSTER";
   for(const value of incoming.events){
    const event=asRecord(value),eventId=str(event.id),type=str(event.type),recordedAt=str(event.recordedAt);
@@ -340,7 +388,7 @@ Deno.serve(async req=>{
      if(!Number.isInteger(before.pt)||!Number.isInteger(before.opponent)||Number(before.pt)<0||Number(before.opponent)<0||Number(before.pt)>999||Number(before.opponent)>999)return fail("Invalid score reset");
      reset.scoreBefore={pt:Number(before.pt),opponent:Number(before.opponent)};
     }else{
-     const previous=asRecord(event.lineupsBefore),validIds=(value:unknown)=>Array.isArray(value)&&(value.length===5||value.length===10)&&value.every(id=>id===""||typeof id==="string"&&(/^opponent-[0-9a-f-]{36}$/i.test(id)||uuid.test(id)));
+     const previous=asRecord(event.lineupsBefore),validIds=(value:unknown)=>Array.isArray(value)&&(value.length===5||value.length===10)&&value.every(id=>id===""||typeof id==="string"&&(OPPONENT_PLAYER_ID.test(id)||uuid.test(id)));
      if(!validIds(previous.pt)||!validIds(previous.opponent))return fail("Invalid roster reset");
      reset.lineupsBefore={pt:previous.pt,opponent:previous.opponent};
      if(event.activeBefore&&typeof event.activeBefore==="object")reset.activeBefore=asRecord(event.activeBefore);
@@ -350,10 +398,10 @@ Deno.serve(async req=>{
    const team=str(event.team),playerId=str(event.playerId);
    if(!eventTypes.has(type))return fail(`Unsupported Live Game event type at event ${cleanEvents.length+1}`);
    if(!['pt','opponent'].includes(team))return fail(`Invalid Live Game team at event ${cleanEvents.length+1}`);
-   const validPlayerId=team==="pt"?uuid.test(playerId):/^opponent-[0-9a-f-]{36}$/i.test(playerId);
+   const validPlayerId=team==="pt"?uuid.test(playerId):OPPONENT_PLAYER_ID.test(playerId);
    if(!validPlayerId)return fail(`Invalid Live Game player ID at event ${cleanEvents.length+1}`);
    if(!courtPoint(event.x,event.y))return fail(`Invalid Live Game court location at event ${cleanEvents.length+1}`);
-   if(team==="pt")parkPlayerIds.add(playerId);else if(!opponentIds.has(playerId))return fail("Unknown opponent player");
+   if(!storedEventIds.has(eventId)){if(team==="pt")parkPlayerIds.add(playerId);else if(!knownOpponentIds.has(playerId))return fail("Unknown opponent player")}
    const cleanEvent:Record<string,unknown>={id:eventId,playerId,team,type,label:cleanText(event.label,80),x:event.x,y:event.y,recordedAt:stamp(recordedAt),source:"live-game"};
    if(typeof event.playerName==="string")cleanEvent.playerName=cleanText(event.playerName,100);
    if(typeof event.fastBreak==="boolean")cleanEvent.fastBreak=event.fastBreak;
@@ -362,9 +410,11 @@ Deno.serve(async req=>{
    if(event.scoreBefore&&typeof event.scoreBefore==="object")cleanEvent.scoreBefore=asRecord(event.scoreBefore);
    cleanEvents.push(cleanEvent);
   }
-  const lineupSource=asRecord(incoming.liveLineups===undefined?existing?.liveLineups:incoming.liveLineups);
+  // Lineups and the active player are checked only when this device sends them; the stored copy stays as it is otherwise.
+  // An active player sent without lineups is checked against the stored lineups.
+  const lineupSource=asRecord(incoming.liveLineups===undefined&&incoming.liveActive?existing?.liveLineups:incoming.liveLineups);
   for(const playerId of Array.isArray(lineupSource.pt)?lineupSource.pt:[])if(typeof playerId==="string"&&playerId)parkPlayerIds.add(playerId);
-  const activeSource=asRecord(incoming.liveActive===undefined?existing?.liveActive:incoming.liveActive);
+  const activeSource=asRecord(incoming.liveActive);
   if(activeSource.team==="pt"&&typeof activeSource.playerId==="string")parkPlayerIds.add(activeSource.playerId);
   const knownPlayers=await activePlayers([...parkPlayerIds]);
   if(knownPlayers.size!==parkPlayerIds.size)return fail("Unknown player",403);
@@ -373,22 +423,25 @@ Deno.serve(async req=>{
    const source=asRecord(value),lineup=(key:string)=>Array.isArray(source[key])&&(source[key].length===5||source[key].length===10)&&source[key].every(id=>id===""||typeof id==="string"&&rosterIds.has(id))?source[key] as string[]:null;
    const pt=lineup("pt"),opponent=lineup("opponent");return pt&&opponent?{pt,opponent}:null;
   };
-  const lineups=incoming.liveLineups===undefined?(existing?.liveLineups===undefined?undefined:cleanLineups(existing.liveLineups)):cleanLineups(incoming.liveLineups);
+  const lineups=incoming.liveLineups===undefined?undefined:cleanLineups(incoming.liveLineups);
   if(incoming.liveLineups!==undefined&&!lineups)return fail("Invalid Live Game lineups");
-  let liveActive:Record<string,unknown>|null|undefined=existing?.liveActive as Record<string,unknown>|null|undefined;
+  let liveActive:Record<string,unknown>|null|undefined;
   if(incoming.liveActive===null)liveActive=null;
   else if(incoming.liveActive!==undefined){
-   const active=asRecord(incoming.liveActive),team=str(active.team),slot=active.slot,playerId=str(active.playerId),selected=team==="pt"?(lineups as {pt:string[];opponent:string[]}|undefined)?.pt:(lineups as {pt:string[];opponent:string[]}|undefined)?.opponent;
+   const active=asRecord(incoming.liveActive),team=str(active.team),slot=active.slot,playerId=str(active.playerId),selectedLineups=(lineups??cleanLineups(existing?.liveLineups)) as {pt:string[];opponent:string[]}|null,selected=team==="pt"?selectedLineups?.pt:selectedLineups?.opponent;
    if(!['pt','opponent'].includes(team)||!Number.isInteger(slot)||Number(slot)<0||Number(slot)>=(selected?.length||5)||!rosterIds.has(playerId)||selected?.[Number(slot)]!==playerId)return fail("Invalid active player");
    liveActive={team,slot:Number(slot),playerId};
   }
-  const scoreValue=(key:string,fallback:unknown)=>{const value=incoming[key]===undefined?fallback:incoming[key];return Number.isInteger(value)&&Number(value)>=0&&Number(value)<=999?Number(value):null};
-  const ptScore=scoreValue("teamScore",existing?.teamScore),opponentScore=scoreValue("opponentScore",incoming.oppScore===undefined?existing?.opponentScore??existing?.oppScore:incoming.oppScore);
-  if(incoming.teamScore!==undefined&&ptScore===null||incoming.opponentScore!==undefined&&opponentScore===null||incoming.oppScore!==undefined&&opponentScore===null)return fail("Invalid Live Game score");
+  const scoreValue=(value:unknown)=>Number.isInteger(value)&&Number(value)>=0&&Number(value)<=999?Number(value):null;
+  const ptScore=scoreValue(incoming.teamScore),opponentScore=scoreValue(incoming.opponentScore===undefined?incoming.oppScore:incoming.opponentScore);
+  if(incoming.teamScore!==undefined&&ptScore===null||incoming.opponentScore!==undefined&&opponentScore===null||incoming.oppScore!==undefined&&scoreValue(incoming.oppScore)===null)return fail("Invalid Live Game score");
   const deletedEventIds=Array.isArray(incoming.deletedEventIds)?incoming.deletedEventIds:[];
   if(deletedEventIds.length>2000||deletedEventIds.some(id=>typeof id!=="string"||!uuid.test(id)))return fail("Invalid Live Game event deletion list");
   const updatedAt=isoStamp(incoming.updatedAt)?stamp(str(incoming.updatedAt)):new Date().toISOString();
-  const cleanGame:Record<string,unknown>={...existing,id:gameId,scheduleId,date:scheduled.date,opponent:scheduled.opponent,time:scheduled.time||"",location:scheduled.location||"Home",hudlUrl:scheduled.hudlUrl||"",events:cleanEvents,opponentPlayers,updatedAt};
+  // Only courtside fields go to the merge. Box score corrections, imports, and starters belong to the stored game.
+  const cleanGame:Record<string,unknown>={id:gameId,scheduleId,date:scheduled.date,opponent:scheduled.opponent,time:scheduled.time||"",location:scheduled.location||"Home",hudlUrl:scheduled.hudlUrl||"",events:cleanEvents,updatedAt};
+  if(Array.isArray(incoming.opponentPlayers))cleanGame.opponentPlayers=opponentPlayers;
+  if(removedOpponents.length)cleanGame.deletedOpponentPlayerIds=removedOpponents;
   if(typeof incoming.played==="boolean")cleanGame.played=incoming.played;
   if(typeof incoming.final==="boolean")cleanGame.final=incoming.final;
   if(ptScore!==null)cleanGame.teamScore=ptScore;
@@ -400,7 +453,7 @@ Deno.serve(async req=>{
   if(scheduled.statsCategory==="game-situation")cleanGame.statsCategory="game-situation";
   if(scheduled.testOnly===true||existing?.testOnly===true)cleanGame.testOnly=true;
   const {data:mergedGame,error:mergeError}=await db.rpc("pt_hub_merge_live_game",{p_game:stripNul(cleanGame)});
-  if(mergeError)return fail("Live Game could not be saved",500);
+  if(mergeError){const failure=liveSyncFailure(mergeError.message||"");if(failure.status>=500)console.error("pt-hub live game merge failed",mergeError.message);return fail(failure.error,failure.status)}
   return ok({ok:true,game:mergedGame});
  }
  const denied=await verifyCoach(req,network,perDevice?device.toLowerCase():"");
@@ -416,7 +469,10 @@ Deno.serve(async req=>{
   if(body.schedule.length>MAX_SCHEDULE_ITEMS||body.games.length>MAX_SCHEDULE_ITEMS)return fail("Schedule has too many entries",413);
   const payload=stripNul({schedule:body.schedule,games:body.games}) as Record<string,unknown>;
   if(JSON.stringify(payload).length>MAX_PAYLOAD_CHARS*5)return fail("Schedule is too large",413);
-  const {error}=await db.from("pt_schedule_records").upsert({id:SCHEDULE_RECORD_ID,payload,updated_at:new Date().toISOString()},{onConflict:"id"});
+  // The database merges each game it already holds: courtside fields stay, player totals change only with a newer import,
+  // and score or result changes from a page that loaded an older copy need a newer scheduleEditedAt stamp.
+  const {error}=await db.rpc("pt_hub_save_schedule",{p_payload:payload});
+  if(error&&/Schedule is too large/.test(error.message||""))return fail("The shared schedule is full, so this save did not go through. Ask the site admin to archive old games.",413);
   return error?fail("Schedule could not be saved",500):ok({ok:true,id:SCHEDULE_RECORD_ID});
  }
  if(req.method==="POST"&&action==="player"){

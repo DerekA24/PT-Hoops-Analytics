@@ -4,17 +4,18 @@ window.PTIsGameSituationMatchup=game=>game?.statsCategory==='game-situation'||ga
 window.PTGameSituationLeaderboardData=(state,dateMatches,excludedPlayer)=>{
  const normalized=Array.isArray(state.gameSituationShots)?state.gameSituationShots:[];
  const normalizedIds=new Set(normalized.map(event=>event.id).filter(Boolean));
- const situationGames=(state.games||[]).filter(window.PTIsGameSituationMatchup).map(game=>({...game,events:(game.events||[]).filter(event=>event.team!=='opponent')}));
+ const situationGames=(state.games||[]).filter(game=>game?.testOnly!==true&&window.PTIsGameSituationMatchup(game)).map(game=>({...game,events:(game.events||[]).filter(event=>event.team!=='opponent')}));
  const sessions=[...(state.gameSituations||[]),...situationGames];
  const legacy=sessions.flatMap(session=>(session.events||[]).filter(event=>!normalizedIds.has(event.id)).map(event=>({...event,date:session.date})));
  const totals=new Map(),seen=new Set();let recorded=0;
  for(const event of [...normalized,...legacy]){
-  if(!['REB','DRB','ORB','TO'].includes(event.type)||event.undone||!event.playerId||excludedPlayer(event.playerId)||!dateMatches(event.date))continue;
+  if(!['REB','DRB','DREB','ORB','OREB','TO'].includes(event.type)||event.undone||!event.playerId||excludedPlayer(event.playerId)||!dateMatches(event.date))continue;
   if(event.id){if(seen.has(event.id))continue;seen.add(event.id)}
   const row=totals.get(event.playerId)||{id:event.playerId,drb:0,orb:0,to:0};
   // Older REB actions represent the defensive-rebound button before its rename.
-  if(event.type==='REB'||event.type==='DRB')row.drb++;
-  if(event.type==='ORB')row.orb++;
+  // A Scrimmage run on the Live Game page records OREB and DREB.
+  if(event.type==='REB'||event.type==='DRB'||event.type==='DREB')row.drb++;
+  if(event.type==='ORB'||event.type==='OREB')row.orb++;
   if(event.type==='TO')row.to++;
   totals.set(row.id,row);recorded++;
  }

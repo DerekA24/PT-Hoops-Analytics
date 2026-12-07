@@ -1,4 +1,7 @@
 // User-provided 2026–27 varsity schedule. Asterisks are preserved as provided.
+// Seeded ids stay readable (pt-YYYY-MM-DD) on purpose: the schedule list treats any
+// non-UUID row as local-only, hides it behind a shared row for the same game, and keeps
+// it out of Live Game entry until a coach saves it on the Schedule page.
 window.PT_SEASON_SCHEDULE=[
  {id:'pt-2026-11-25',date:'2026-11-25',time:'19:30',opponent:'University',location:'Home'},
  {id:'pt-2026-12-04',date:'2026-12-04',time:'19:30',opponent:'Herron*',location:'Away'},

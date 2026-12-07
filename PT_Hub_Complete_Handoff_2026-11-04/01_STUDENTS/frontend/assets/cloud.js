@@ -30,7 +30,7 @@
  const ownerToken=id=>{if(!ownerTokens[id]){ownerTokens[id]=randomToken();rememberTokens()}return ownerTokens[id]};
  const forgetToken=id=>{if(ownerTokens[id]){delete ownerTokens[id];rememberTokens()}};
  // Drill results already in the shared database are remembered on the device, so a reload does not re-send the season.
- let roster=new Map(),drills=new Map(),cloudShots=new Map(),cloudDrillResults=new Set(readJson(cloudResultsKey,[]).filter(id=>typeof id==='string')),cloudSituationShots=new Map(),situationLoaded=false,situationSyncing=false,legacySituationMode=false,cloudSituationSignature='',cloudScheduleSignature='',scheduleLoaded=false,scheduleSyncing=false,queuedScheduleSignature='',liveGameSyncTimer=null,liveGameSyncBusy=false,queuedLiveGame=null,liveGameRetryDelay=RETRY_BASE_MS,busy=false,lastError='',resultRetryDelay=RETRY_BASE_MS,resultRetryTimer=null,shotRetryDelay=RETRY_BASE_MS,shotRetryTimer=null,lastLoadAt=0;
+ let roster=new Map(),drills=new Map(),cloudShots=new Map(),cloudDrillResults=new Set(readJson(cloudResultsKey,[]).filter(id=>typeof id==='string')),cloudSituationShots=new Map(),situationLoaded=false,situationSyncing=false,legacySituationMode=false,cloudSituationSignature='',cloudScheduleSignature='',scheduleLoaded=false,scheduleSyncing=false,queuedScheduleSignature='',liveGameSyncTimer=null,liveGameSyncBusy=false,liveGameRetryDelay=RETRY_BASE_MS,liveError='',clockSamples=[],busy=false,lastError='',resultRetryDelay=RETRY_BASE_MS,resultRetryTimer=null,shotRetryDelay=RETRY_BASE_MS,shotRetryTimer=null,lastLoadAt=0;
  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  const status=document.createElement('div');status.id='ptSharedStatus';status.setAttribute('role','status');status.textContent='Connecting shared team data…';
  if(!fullPages.has(page)&&!playerPage&&page!=='live-game.html')status.hidden=true;
@@ -52,6 +52,8 @@
  const persist=()=>{if(typeof window.ptPersistState==='function')window.ptPersistState()};
  const credential=()=>window.PTCoachAccess?.cloudCredential()||'';
  const isClientError=e=>Number.isInteger(e?.status)&&e.status>=400&&e.status<500&&e.status!==429;
+ // Server reasons arrive with or without a closing period. Ends one exactly once so the next sentence reads cleanly.
+ const asSentence=text=>{const value=String(text||'').trim().replace(/[\s.]+$/,'')||'No reason was given';return /[!?]$/.test(value)?value:value+'.'};
  function request(action,method='GET',body=null,token='',query=''){
    const controller=typeof AbortController==='function'?new AbortController():null,timer=controller?setTimeout(()=>controller.abort(),REQUEST_TIMEOUT_MS):null;
    return fetch(endpoint+'?action='+encodeURIComponent(action)+query,{method,...(controller?{signal:controller.signal}:{}),headers:{'Content-Type':'application/json','X-PT-Device':deviceId,...(token?{'X-Coach-Access-Code':token}:{})},...(body?{body:JSON.stringify(body)}:{})})
@@ -99,8 +101,7 @@
    shotIds.clear();for(const id of current)shotIds.add(id);remember();
    if(pending.length)flush();
    if(pendingDrillResults.length)flushDrillResults();
-   const scheduleSignature=JSON.stringify({schedule:state.schedule,games:state.games});
-   if(scheduleLoaded&&scheduleSignature!==cloudScheduleSignature&&page!=='live-game.html'&&window.PTCoachAccess?.isUnlocked())syncSchedule(scheduleSignature);
+   if(scheduleLoaded&&page!=='live-game.html'&&window.PTCoachAccess?.isUnlocked()){const signature=scheduleSignature(state.schedule,state.games);if(signature!==cloudScheduleSignature)syncSchedule(signature)}
    if(situationLoaded&&state.gameSituationShots.some(shot=>validSituationShot(shot)&&(!cloudSituationShots.has(shot.id)?!shot.undone:shot.undone&&!cloudSituationShots.get(shot.id))))syncGameSituationShots();
    if(legacySituationMode){const situations=state.gameSituations||[],signature=JSON.stringify(situations);if(signature!==cloudSituationSignature)syncLegacyGameSituations(situations,signature)}
    if(window.PTCoachAccess?.isUnlocked())for(const p of state.players){if(!knownPlayers.has(p.id)){knownPlayers.add(p.id);sendPlayer(p)}}
@@ -214,15 +215,71 @@
  }
  // Keep device-local lineup selection, union shared events by ID, and apply
  // deletion tombstones so a stale snapshot cannot resurrect an undone event.
- const mergeById=(local,shared,pick=(a,b)=>b)=>{const merged=new Map(local.filter(x=>x?.id).map(x=>[x.id,x]));for(const item of shared)if(item?.id)merged.set(item.id,merged.has(item.id)?pick(merged.get(item.id),item):item);return [...merged.values()]};
+ const mergeById=(local,shared,pick=(a,b)=>b)=>{const merged=new Map();for(const item of local)if(item?.id)merged.set(item.id,merged.has(item.id)?pick(merged.get(item.id),item):item);for(const item of shared)if(item?.id)merged.set(item.id,merged.has(item.id)?pick(merged.get(item.id),item):item);return [...merged.values()]};
+ const list=value=>Array.isArray(value)?value:[];
+ const hasOwn=(item,key)=>Object.prototype.hasOwnProperty.call(item||{},key);
+ // A coach edit raises an entry's rev, so the edited copy wins over an older copy still held by another device.
+ const revOf=event=>Number(event?.rev)||0;
+ const eventPoints=event=>({TWO_M:2,THREE_M:3,FT_M:1})[event?.type]||0;
+ const pickEvent=(local,remote)=>revOf(local)>revOf(remote)?local:remote;
+ // Coach corrections and the final flag belong to the server once it has them; the live page never overrides them.
+ const SERVER_OWNED=['playerStats','opponentPlayerStats','statsImport','starters','final'];
  const pickGame=(local,remote)=>{
-  const lu=Date.parse(local.updatedAt||'')||0,ru=Date.parse(remote.updatedAt||'')||0,le=Array.isArray(local.events)?local.events.length:0,re=Array.isArray(remote.events)?remote.events.length:0,preferLocal=lu>ru||lu===ru&&le>re,preferred=preferLocal?local:remote,secondary=preferLocal?remote:local;
-  const localDeleted=Array.isArray(local.deletedEventIds)?local.deletedEventIds:[],remoteDeleted=Array.isArray(remote.deletedEventIds)?remote.deletedEventIds:[],deletedEventIds=[...new Set([...localDeleted,...remoteDeleted])],deleted=new Set(deletedEventIds);
-  const events=mergeById(Array.isArray(local.events)?local.events:[],Array.isArray(remote.events)?remote.events:[]).filter(event=>!deleted.has(event.id)).sort((a,b)=>String(a.recordedAt||'').localeCompare(String(b.recordedAt||''))||String(a.id).localeCompare(String(b.id)));
+  const lu=Date.parse(local.updatedAt||'')||0,ru=Date.parse(remote.updatedAt||'')||0,le=list(local.events).length,re=list(remote.events).length,preferLocal=lu>ru||lu===ru&&le>re,preferred=preferLocal?local:remote,secondary=preferLocal?remote:local;
+  // Opponent rosters from every device are unioned; a removal travels as a tombstone so a stale device cannot bring the player back.
+  // Removing a player hides the player's entries, including ones another device recorded before it heard of the removal.
+  // Those entries are hidden here but never tombstoned: the server tombstones them from its own winning copy, so an entry a coach moved to another player stays.
+  const deletedOpponentPlayerIds=[...new Set([...list(local.deletedOpponentPlayerIds),...list(remote.deletedOpponentPlayerIds)].filter(id=>typeof id==='string'))],goneOpponents=new Set(deletedOpponentPlayerIds);
+  const allEvents=mergeById(list(local.events),list(remote.events),pickEvent),orphans=allEvents.filter(event=>event?.team==='opponent'&&goneOpponents.has(event.playerId)).map(event=>event.id);
+  const deletedEventIds=[...new Set([...list(local.deletedEventIds),...list(remote.deletedEventIds)])],deleted=new Set([...deletedEventIds,...orphans]);
+  const events=allEvents.filter(event=>!deleted.has(event.id)).sort((a,b)=>String(a.recordedAt||'').localeCompare(String(b.recordedAt||''))||String(a.id).localeCompare(String(b.id)));
+  const opponentPlayers=mergeById(list(local.opponentPlayers),list(remote.opponentPlayers)).filter(player=>!goneOpponents.has(player.id));
   const shared={updatedAt:remote.updatedAt||preferred.updatedAt,...(remote.teamScore!==undefined?{teamScore:remote.teamScore}:{}),...(remote.opponentScore!==undefined?{opponentScore:remote.opponentScore}:{}),...(remote.oppScore!==undefined?{oppScore:remote.oppScore}:{})};
-  return {...secondary,...preferred,...shared,liveLineups:local.liveLineups??preferred.liveLineups,liveActive:Object.prototype.hasOwnProperty.call(local,'liveActive')?local.liveActive:preferred.liveActive,liveCourtPoint:local.liveCourtPoint??preferred.liveCourtPoint,events,deletedEventIds};
+  if(page==='live-game.html')for(const key of SERVER_OWNED)if(hasOwn(remote,key))shared[key]=remote[key];
+  // The server score does not yet count entries and undos still on their way from this device, so the scoreboard adds them back.
+  const remoteIds=new Set(list(remote.events).map(event=>event?.id)),remoteGone=new Set(list(remote.deletedEventIds)),scoreDelta={pt:0,opponent:0};
+  for(const event of list(local.events))if(event?.id&&!remoteIds.has(event.id)&&!remoteGone.has(event.id)&&!deleted.has(event.id))scoreDelta[event.team==='opponent'?'opponent':'pt']+=eventPoints(event);
+  for(const event of list(remote.events))if(event?.id&&deleted.has(event.id)&&!remoteGone.has(event.id))scoreDelta[event.team==='opponent'?'opponent':'pt']-=eventPoints(event);
+  if(scoreDelta.pt&&Number.isFinite(Number(shared.teamScore)))shared.teamScore=Math.max(0,Number(shared.teamScore)+scoreDelta.pt);
+  if(scoreDelta.opponent&&Number.isFinite(Number(shared.opponentScore??shared.oppScore))){shared.opponentScore=Math.max(0,Number(shared.opponentScore??shared.oppScore)+scoreDelta.opponent);if(hasOwn(shared,'oppScore'))shared.oppScore=shared.opponentScore}
+  const lineups=local.liveLineups??preferred.liveLineups,liveLineups=lineups&&typeof lineups==='object'&&goneOpponents.size?{...lineups,opponent:list(lineups.opponent).map(id=>goneOpponents.has(id)?'':id)}:lineups;
+  const active=hasOwn(local,'liveActive')?local.liveActive:preferred.liveActive,liveActive=active?.team==='opponent'&&goneOpponents.has(active.playerId)?null:active;
+  return {...secondary,...preferred,...shared,liveLineups,liveActive,liveCourtPoint:local.liveCourtPoint??preferred.liveCourtPoint,events,deletedEventIds,...(opponentPlayers.length||hasOwn(local,'opponentPlayers')||hasOwn(remote,'opponentPlayers')?{opponentPlayers}:{}),...(deletedOpponentPlayerIds.length?{deletedOpponentPlayerIds}:{})};
  };
+ // Two devices that started the same scheduled game offline hold different game ids. The shared id wins and the local copy is folded into it.
+ function mergeGames(local,remote){
+  const sharedBySchedule=new Map(remote.filter(game=>game?.scheduleId&&game.id).map(game=>[game.scheduleId,game]));
+  const rekeyed=local.map(game=>{const shared=game?.scheduleId&&sharedBySchedule.get(game.scheduleId);if(!shared||shared.id===game.id)return game;rekeyLiveGame(game.id,shared.id);return {...game,id:shared.id}});
+  return mergeById(rekeyed,remote,pickGame);
+ }
  window.ptCloudMergeGames=(local,shared)=>mergeById(local,shared,pickGame);
+ // Live Game sends wait in a per-game queue. The ids of games with unsent changes are kept on the device, so a reload or a closed tab still sends them.
+ const livePendingKey='pt-live-pending-sync-v1',LIVE_REFUSAL_PAUSE_MS=300000;
+ const liveQueue=new Map(),liveRejected=new Map();
+ let livePending=new Set(readJson(livePendingKey,[]).filter(id=>typeof id==='string'));
+ function rememberLivePending(){writeJson(livePendingKey,[...livePending])}
+ function rekeyLiveGame(oldId,newId){
+  if(!oldId||!newId||oldId===newId)return;
+  window.PTLiveGameEntries?.rekey(localStorage,oldId,newId);
+  if(livePending.delete(oldId)){livePending.add(newId);rememberLivePending()}
+  const queued=liveQueue.get(oldId);if(queued){liveQueue.delete(oldId);if(!liveQueue.has(newId))liveQueue.set(newId,{...queued,id:newId})}
+ }
+ // True when this device holds entries, undos, or opponent roster changes that the server copy lacks.
+ function liveGameNeedsSync(local,shared){
+  if(!uuid.test(String(local?.id||''))||!uuid.test(String(local?.scheduleId||'')))return false;
+  if(!shared)return !!local.updatedAt||list(local.events).length>0;
+  const events=new Set(list(shared.events).map(event=>event?.id)),gone=new Set(list(shared.deletedEventIds)),players=new Set(list(shared.opponentPlayers).map(player=>player?.id)),gonePlayers=new Set(list(shared.deletedOpponentPlayerIds));
+  // The server drops an undo of an entry it never held and a removal of an opponent it never saw, so those count as sent; otherwise every refresh would send the game again.
+  const namedOpponents=new Set(list(shared.events).filter(event=>event?.team==='opponent').map(event=>event.playerId));
+  return list(local.events).some(event=>event?.id&&!events.has(event.id)&&!gone.has(event.id))||list(local.deletedEventIds).some(id=>events.has(id)&&!gone.has(id))||list(local.opponentPlayers).some(player=>player?.id&&!players.has(player.id)&&!gonePlayers.has(player.id))||list(local.deletedOpponentPlayerIds).some(id=>!gonePlayers.has(id)&&(players.has(id)||namedOpponents.has(id)));
+ }
+ // Server time from live sync replies, so entries from a device with a wrong clock still sort after a coach correction made before them.
+ function noteServerClock(stamp,sentAt,receivedAt){const server=Date.parse(stamp||'');if(!Number.isFinite(server)||receivedAt-sentAt>10000)return;const offset=server-(sentAt+receivedAt)/2;if(Math.abs(offset)<864e5)clockSamples=[...clockSamples.slice(-4),offset]}
+ window.ptCloudServerNow=()=>{const offset=clockSamples.length?Math.max(...clockSamples):0;return Date.now()+(Math.abs(offset)>2000?Math.round(offset):0)};
+ // The schedule signature ignores key order and the device-only lineup fields, so a coach page pushes only real changes.
+ const DEVICE_LOCAL_KEYS=new Set(['liveLineups','liveActive','liveCourtPoint']);
+ function canonical(value){return Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>[key,canonical(value[key])])):value}
+ function scheduleSignature(schedule,games){return JSON.stringify(canonical({schedule:list(schedule),games:list(games).map(game=>Object.fromEntries(Object.entries(game||{}).filter(([key])=>!DEVICE_LOCAL_KEYS.has(key))))}))}
  async function load(){
   lastLoadAt=Date.now();
   const selectedId=playerPage?(document.getElementById('profilePlayer')?.value||state.players[0]?.id||''):'';
@@ -247,12 +304,13 @@
     const remote=data.scheduleRecords.flatMap(record=>record.payload&&typeof record.payload==='object'?[record.payload]:[]);
     const remoteSchedule=remote.flatMap(record=>Array.isArray(record.schedule)?record.schedule:[]);
     const remoteGames=remote.flatMap(record=>Array.isArray(record.games)?record.games:[]);
-    const localGames=page==='live-game.html'?state.games.filter(game=>game.updatedAt):[];
-    const mergedSchedule=mergeById(state.schedule,remoteSchedule),mergedGames=mergeById(state.games,remoteGames,pickGame);
+    const mergedSchedule=mergeById(state.schedule,remoteSchedule),mergedGames=mergeGames(state.games,remoteGames);
     if(JSON.stringify(state.schedule)!==JSON.stringify(mergedSchedule)||JSON.stringify(state.games)!==JSON.stringify(mergedGames)){state.schedule=mergedSchedule;state.games=mergedGames;save();}
-    cloudScheduleSignature=remote.length?JSON.stringify({schedule:remoteSchedule,games:remoteGames}):'';
+    // The server copy goes through the same merge, so fields the merge adds on its own never count as a coach change.
+    cloudScheduleSignature=remote.length?scheduleSignature(remoteSchedule,remoteGames.map(game=>game&&typeof game==='object'?pickGame(game,game):game)):'';
     scheduleLoaded=true;
-    if(page==='live-game.html')for(const game of localGames){const shared=remoteGames.find(item=>item.id===game.id||item.scheduleId&&item.scheduleId===game.scheduleId);if(!shared||(Date.parse(game.updatedAt)||0)>(Date.parse(shared.updatedAt)||0))window.ptCloudQueueLiveGameSave?.(game)}
+    // Anything this device holds that the server lacks is sent again, whatever either clock says.
+    if(page==='live-game.html')for(const game of state.games){if(!game?.scheduleId)continue;const shared=remoteGames.find(item=>item.scheduleId===game.scheduleId)||null;if(liveGameNeedsSync(game,shared))window.ptCloudQueueLiveGameSave?.(game,{fromLoad:true})}
    }
    let changedSituation=false;
    if((currentScope==='full'||currentScope==='player'||currentScope==='situation')&&Array.isArray(data.gameSituationShots)){
@@ -350,11 +408,38 @@
   const current=state.games.find(game=>game.scheduleId===scheduleId);
   if(!current)return {synced:loaded,game:null};
   window.ptCloudQueueLiveGameSave?.(current);
-  if(liveGameSyncTimer!==null){clearTimeout(liveGameSyncTimer);liveGameSyncTimer=null}
-  while(liveGameSyncBusy)await new Promise(resolve=>setTimeout(resolve,30));
-  while(queuedLiveGame){if(liveGameSyncTimer!==null)clearTimeout(liveGameSyncTimer);liveGameSyncTimer=null;if(!await syncLiveGame())return {synced:false,game:state.games.find(game=>game.scheduleId===scheduleId)||current};while(liveGameSyncBusy)await new Promise(resolve=>setTimeout(resolve,30))}
+  if(!await flushLiveGames())return {synced:false,game:state.games.find(game=>game.scheduleId===scheduleId)||current};
   await load();
   return {synced:true,game:state.games.find(game=>game.scheduleId===scheduleId)||current};
+ };
+ // Sends every queued Live Game now instead of waiting for the timer. False when a send failed.
+ async function flushLiveGames(){
+  for(let round=0;round<20;round++){
+   while(liveGameSyncBusy)await new Promise(resolve=>setTimeout(resolve,30));
+   if(!liveQueue.size)return true;
+   clearTimeout(liveGameSyncTimer);liveGameSyncTimer=null;
+   if(!await syncLiveGame())return false;
+  }
+  return !liveQueue.size;
+ }
+ // A coach edit of one Live Game entry. The server checks the coach code and the entry's rev, then returns the whole game.
+ // The game id is looked up again after the flush, because a flush or a refresh can move this device's game to the shared id.
+ window.ptCloudEditLiveGameEvent=async({scheduleId,gameId,eventId,expectedRev,patch,remove,coachCode}={})=>{
+  const currentId=()=>state.games.find(game=>game?.scheduleId===scheduleId)?.id||gameId;
+  const sendQueued=async()=>{if(!liveQueue.has(gameId)&&![...liveQueue.values()].some(game=>game?.scheduleId===scheduleId))return;if(!await flushLiveGames()){const error=Error('Entries from this device have not reached the shared game yet. Reconnect, then try the edit again.');error.local=true;throw error}};
+  const send=id=>request('live_game_event_edit','POST',{scheduleId,gameId:id,eventId,expectedRev:Number.isInteger(expectedRev)&&expectedRev>=0?expectedRev:0,...(remove?{delete:true}:{patch})},coachCode||credential()||'');
+  await sendQueued();
+  let sentId=currentId(),result;
+  try{result=await send(sentId)}
+  catch(error){
+   // A 404 can mean this device still holds the game under the id it made offline. One refresh picks up the shared id, then the edit is tried once more.
+   if(error?.status!==404||!await load())throw error;
+   const freshId=currentId();if(freshId===sentId)throw error;
+   await sendQueued();sentId=currentId();result=await send(sentId);
+  }
+  if(!result?.game)return null;
+  const game=adoptLiveGame(result.game,sentId);persist();window.renderLiveGame?.();
+  return game;
  };
  async function syncSchedule(signature){
   if(scheduleSyncing){queuedScheduleSignature=signature;return}
@@ -362,19 +447,53 @@
   try{await request('schedule_sync','POST',{schedule:state.schedule,games:state.games},await token());cloudScheduleSignature=signature;label('Schedule saved to Supabase')}catch(e){label('Schedule cloud save failed: '+e.message,true)}
   finally{scheduleSyncing=false;const next=queuedScheduleSignature;queuedScheduleSignature='';if(next&&next!==cloudScheduleSignature)syncSchedule(next)}
  }
- async function syncLiveGame(){
-  if(liveGameSyncBusy||page!=='live-game.html'||!queuedLiveGame)return false;
-  liveGameSyncTimer=null;
-  liveGameSyncBusy=true;const game=queuedLiveGame;queuedLiveGame=null;
-  try{
-   const result=await request('live_game_sync','POST',{game});liveGameRetryDelay=RETRY_BASE_MS;
-   if(result.game){const index=state.games.findIndex(item=>item.id===result.game.id||item.scheduleId===result.game.scheduleId);if(index>=0)state.games[index]=pickGame(state.games[index],result.game);else state.games.push(result.game);window.ptPersistState?.();window.renderLiveGame?.()}
-   label('Live Game saved to Supabase');return true
-  }
-  catch(e){if(!queuedLiveGame)queuedLiveGame=game;const message=/coach access required/i.test(e.message)?'The deployed Supabase function is outdated. Deploy the current pt-hub function; Live Game saves do not need coach access.':'Live Game saved on this device. Supabase retry pending: '+e.message;label(message,true);clearTimeout(liveGameSyncTimer);liveGameSyncTimer=setTimeout(syncLiveGame,liveGameRetryDelay);liveGameRetryDelay=Math.min(RETRY_MAX_MS,liveGameRetryDelay*2);return false}
-  finally{liveGameSyncBusy=false;if(queuedLiveGame&&liveGameSyncTimer===null)liveGameSyncTimer=setTimeout(syncLiveGame,0)}
+ // Folds the server's copy of a game into this device's copies (any id, same scheduled game) and keeps the server's id.
+ function adoptLiveGame(remote,sentId){
+  const same=item=>item&&(item.id===remote.id||sentId&&item.id===sentId||remote.scheduleId&&item.scheduleId===remote.scheduleId);
+  const locals=state.games.filter(same),at=state.games.findIndex(same);
+  const merged={...locals.reduce((acc,local)=>pickGame(local,acc),remote),id:remote.id};
+  for(const local of locals)if(local.id!==remote.id)rekeyLiveGame(local.id,remote.id);
+  const rest=state.games.filter(item=>!same(item));
+  state.games=at<0?[...rest,merged]:[...rest.slice(0,at),merged,...rest.slice(at)];
+  return merged;
  }
- window.ptCloudQueueLiveGameSave=game=>{if(page!=='live-game.html'||!game?.scheduleId)return;try{queuedLiveGame=JSON.parse(JSON.stringify(game))}catch{return}clearTimeout(liveGameSyncTimer);liveGameSyncTimer=setTimeout(syncLiveGame,120)};
+ async function syncLiveGame(){
+  liveGameSyncTimer=null;
+  if(liveGameSyncBusy||page!=='live-game.html'||!liveQueue.size)return false;
+  liveGameSyncBusy=true;
+  const [gameId,game]=liveQueue.entries().next().value;liveQueue.delete(gameId);
+  let retryMs=0;
+  try{
+   const sentAt=Date.now(),result=await request('live_game_sync','POST',{game});liveGameRetryDelay=RETRY_BASE_MS;
+   noteServerClock(result.game?.updatedAt,sentAt,Date.now());
+   const savedId=result.game?.id||gameId;
+   if(result.game){adoptLiveGame(result.game,gameId);persist();window.renderLiveGame?.()}
+   if(!liveQueue.has(gameId)&&!liveQueue.has(savedId)){livePending.delete(gameId);livePending.delete(savedId);rememberLivePending()}
+   liveError='';label('Live Game saved to Supabase');return true
+  }
+  catch(e){
+   // A refusal (4xx other than 429) will not change on retry, so it is reported and not retried. Outages and timeouts are retried with backoff.
+   if(isClientError(e)){
+    liveRejected.set(gameId,Date.now());
+    liveError=/coach access required/i.test(e.message)?'The deployed Supabase function is outdated. Deploy the current pt-hub function; Live Game saves do not need coach access.':`Supabase refused this game's latest entries: ${asSentence(e.message)} They stay on this device. Reload the page, and ask a coach if this keeps happening.`;
+    label(liveError,true);window.renderLiveGame?.();return false;
+   }
+   if(!liveQueue.has(gameId))liveQueue.set(gameId,game);
+   label('Live Game saved on this device. Supabase retry pending: '+e.message,true);
+   retryMs=liveGameRetryDelay;liveGameRetryDelay=Math.min(RETRY_MAX_MS,liveGameRetryDelay*2);return false;
+  }
+  finally{liveGameSyncBusy=false;if(liveQueue.size&&liveGameSyncTimer===null)liveGameSyncTimer=setTimeout(syncLiveGame,retryMs)}
+ }
+ window.ptCloudQueueLiveGameSave=(game,{fromLoad=false}={})=>{
+  if(page!=='live-game.html'||!game?.scheduleId||!game.id)return;
+  // Coach-owned fields and the final flag are left out: the server keeps its own copy, and a stale final:true would close a game a coach reopened.
+  let copy;try{copy=Object.fromEntries(Object.entries(JSON.parse(JSON.stringify(game))).filter(([key])=>!SERVER_OWNED.includes(key)))}catch{return}
+  if(fromLoad&&Date.now()-(liveRejected.get(game.id)??-Infinity)<LIVE_REFUSAL_PAUSE_MS)return;
+  liveRejected.delete(game.id);liveQueue.set(game.id,copy);
+  if(!livePending.has(game.id)){livePending.add(game.id);rememberLivePending()}
+  if(!liveGameSyncBusy){clearTimeout(liveGameSyncTimer);liveGameSyncTimer=setTimeout(syncLiveGame,120)}
+ };
+ window.ptCloudLiveGameError=()=>liveError;
  async function syncLegacyGameSituations(situations,signature){
   try{for(const game of situations){if(!uuid.test(game.id))continue;await request('game_situation','POST',{id:game.id,practice_date:game.date,payload:game})}cloudSituationSignature=signature;label('Game situation data saved to Supabase')}catch(e){label('Game situation cloud save failed: '+e.message,true)}
  }
@@ -393,6 +512,7 @@
  // Shots removed on this device are removed from the cloud too. Without a coach code the server only honours recent entries (athlete Undo).
  async function removeShot(id){const code=credential();if(!code&&!ownerTokens[id]){cloudShots.delete(id);label('That shot was recorded on another device, so it stays in the shared database. A coach can remove it in Coach Review.',true);return}try{await request('shot','DELETE',{id,...(code?{}:{owner_token:ownerTokens[id]})},code);cloudShots.delete(id);forgetToken(id);label('Shot removed from the shared team database')}catch(e){if(isClientError(e)){cloudShots.delete(id);label('Shot stays in the shared database: '+e.message+' Ask a coach to remove it in Coach Review.',true)}else label('Shot removal not synchronized: '+e.message,true)}}
  if(playerPage)document.getElementById('profilePlayer')?.addEventListener('change',()=>load());
+ if(page==='live-game.html'){for(const id of [...livePending]){const game=state.games.find(item=>item.id===id);if(game)window.ptCloudQueueLiveGameSave(game);else livePending.delete(id)}rememberLivePending()}
  load();setInterval(()=>{if(document.visibilityState==='visible'){noticeChanges();load()}},60000);
  document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;noticeChanges();if(Date.now()-lastLoadAt>=REFRESH_MIN_GAP_MS)load()});
 })();
