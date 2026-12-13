@@ -105,7 +105,7 @@
    return `<div class="live-slot-dropdown ${isActive?'selected':''}" data-live-slot="${team}:${slot}" data-live-team-slot="${team}"><button type="button" class="live-player-activate" data-live-activate="${team}:${slot}" aria-pressed="${!!isActive}" title="${player?esc(playerLabel(player)):'Use the arrow to choose a player'}" ${!entry||!player?'disabled':''}>${player?'<span class="live-player-number">'+(player.number!==undefined&&player.number!==''?'#'+esc(player.number):'')+'</span> <span class="live-player-name">'+esc(player.name)+'</span>':emptyLabel}${situation&&player?'<span class="live-player-mobile">'+esc(player.name.trim().split(/\s+/).at(-1))+'</span>':''}</button><span class="live-player-arrow" aria-hidden="true">&#9662;</span><select data-live-player="${team}:${slot}" aria-label="Change ${team==='pt'?homeName:esc(opponent)} player ${slot+1}" aria-describedby="liveSelectedPlayer" ${!entry?'disabled':''}><option value="">Select player</option>${players.map(p=>`<option value="${esc(p.id)}" ${p.id===id?'selected':''} ${lineup.some((value,i)=>i!==slot&&value===p.id)||situation&&slots(game,team==='pt'?'opponent':'pt').includes(p.id)?'disabled':''}>${esc(playerLabel(p))}</option>`).join('')}</select></div>`;
   }).join('')).join('');
   const localOnly=!situation&&entry?.schedule&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.schedule.id);
-  $('liveRosterNote').innerHTML=(localOnly?'This game is saved on this device until a coach saves it on the Schedule page. ':'')+(state.players.length?'':'Add Park Tudor players in <a href="coach-review.html#roster">Coach Review → Roster</a>.');
+  $('liveRosterNote').innerHTML=(localOnly?'Entries are saved on this device. To share them, open <a href="schedule.html">Schedule</a>, edit this game, and save it with coach access. ':'')+(state.players.length?'':'Add Park Tudor players in <a href="coach-review.html#roster">Coach Review → Roster</a>.');
   $('liveSelectedPlayer').textContent=active?`${active.team==='pt'?homeName:opponent} · ${playerLabel(active.player)}`:entry?'Choose a player above.':'Select a game and player.';
   $('liveStatButtons').innerHTML=actions.map(([type,label])=>`<button type="button" data-live-stat="${type}" ${!active||busy?'disabled':''} class="${type.endsWith('_M')||type==='FAST_TWO'||type==='FAST_THREE'?'live-make':type.endsWith('_X')?'live-miss':''}${situation&&['DRB','ORB','TO','DRAW_FOUL'].includes(type)?' live-situation-extra':''}"${situation&&['DRB','ORB','TO'].includes(type)?` aria-label="${type==='DRB'?'Defensive Rebounds':type==='ORB'?'Offensive Rebounds':'Turnovers'}"`:''}>${label}</button>`).join('');
   const last=undoTarget(game),lastPlayer=last?roster(game,last.team==='opponent'?'opponent':'pt').find(p=>p.id===last.playerId):null;
@@ -341,5 +341,10 @@
   $('liveEntryDelete').onclick=()=>submitEntry(true);
   $('liveEntryForm').onsubmit=e=>{e.preventDefault();submitEntry(false)};
  }
- window.renderLiveGame=render;if(!situation)window.seedSeasonSchedule?.();render();
+ window.renderLiveGame=render;
+ if(!situation){
+  window.ptLiveGameScheduleRekey=(oldId,newId)=>{if(selection==='s:'+oldId){selection='s:'+newId;localStorage.setItem(selectionKey,selection)}};
+  window.seedSeasonSchedule?.();
+ }
+ render();
 })();

@@ -138,5 +138,5 @@ test('live-game.html loads changed shared scripts under the current cache key', 
   const html = fs.readFileSync(path.join(frontend, '..', 'live-game.html'), 'utf8');
   const key = asset => (html.match(new RegExp(`assets/${asset.replace('.', '\\.')}\\?v=([^"]+)"`)) || [])[1];
   for (const asset of ['profiles.js', 'app.js', 'season-schedule.js', 'live-game-entries.js', 'live-game.js', 'cloud.js', 'styles.css'])
-    assert.equal(key(asset), ['app.js', 'season-schedule.js', 'live-game.js'].includes(asset) ? 'ismhs-live-1' : 'entry-edits-1', asset);
+    assert.equal(key(asset), ['cloud.js', 'live-game.js'].includes(asset) ? 'seeded-sync-1' : ['app.js', 'season-schedule.js'].includes(asset) ? 'ismhs-live-1' : 'entry-edits-1', asset);
 });

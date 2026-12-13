@@ -247,9 +247,16 @@
   return {...secondary,...preferred,...shared,liveLineups,liveActive,liveCourtPoint:local.liveCourtPoint??preferred.liveCourtPoint,events,deletedEventIds,...(opponentPlayers.length||hasOwn(local,'opponentPlayers')||hasOwn(remote,'opponentPlayers')?{opponentPlayers}:{}),...(deletedOpponentPlayerIds.length?{deletedOpponentPlayerIds}:{})};
  };
  // Two devices that started the same scheduled game offline hold different game ids. The shared id wins and the local copy is folded into it.
- function mergeGames(local,remote){
+ function mergeGames(local,remote,remoteSchedule=[]){
   const sharedBySchedule=new Map(remote.filter(game=>game?.scheduleId&&game.id).map(game=>[game.scheduleId,game]));
-  const rekeyed=local.map(game=>{const shared=game?.scheduleId&&sharedBySchedule.get(game.scheduleId);if(!shared||shared.id===game.id)return game;rekeyLiveGame(game.id,shared.id);return {...game,id:shared.id}});
+  const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const rekeyed=local.map(game=>{
+   const scheduled=game?.scheduleId&&!uuid.test(String(game.scheduleId))?remoteSchedule.find(row=>uuid.test(String(row?.id||''))&&row.date===game.date&&normalize(row.opponent)===normalize(game.opponent)):null;
+   const scheduleId=scheduled?.id||game?.scheduleId,shared=scheduleId&&sharedBySchedule.get(scheduleId);
+   if(scheduled)window.ptLiveGameScheduleRekey?.(game.scheduleId,scheduled.id);
+   if(shared?.id&&shared.id!==game.id)rekeyLiveGame(game.id,shared.id);
+   return scheduled||shared?.id&&shared.id!==game.id?{...game,scheduleId,id:shared?.id||game.id}:game;
+  });
   return mergeById(rekeyed,remote,pickGame);
  }
  window.ptCloudMergeGames=(local,shared)=>mergeById(local,shared,pickGame);
@@ -304,7 +311,7 @@
     const remote=data.scheduleRecords.flatMap(record=>record.payload&&typeof record.payload==='object'?[record.payload]:[]);
     const remoteSchedule=remote.flatMap(record=>Array.isArray(record.schedule)?record.schedule:[]);
     const remoteGames=remote.flatMap(record=>Array.isArray(record.games)?record.games:[]);
-    const mergedSchedule=mergeById(state.schedule,remoteSchedule),mergedGames=mergeGames(state.games,remoteGames);
+    const mergedSchedule=mergeById(state.schedule,remoteSchedule),mergedGames=mergeGames(state.games,remoteGames,remoteSchedule);
     if(JSON.stringify(state.schedule)!==JSON.stringify(mergedSchedule)||JSON.stringify(state.games)!==JSON.stringify(mergedGames)){state.schedule=mergedSchedule;state.games=mergedGames;save();}
     // The server copy goes through the same merge, so fields the merge adds on its own never count as a coach change.
     cloudScheduleSignature=remote.length?scheduleSignature(remoteSchedule,remoteGames.map(game=>game&&typeof game==='object'?pickGame(game,game):game)):'';
@@ -486,6 +493,13 @@
  }
  window.ptCloudQueueLiveGameSave=(game,{fromLoad=false}={})=>{
   if(page!=='live-game.html'||!game?.scheduleId||!game.id)return;
+  // A seeded schedule id cannot be uploaded. Keep its entries local until a coach
+  // saves the schedule row or a shared copy arrives in the next snapshot.
+  if(!uuid.test(String(game.scheduleId))||!uuid.test(String(game.id))){
+   liveQueue.delete(game.id);liveRejected.delete(game.id);
+   if(livePending.delete(game.id))rememberLivePending();
+   return;
+  }
   // Coach-owned fields and the final flag are left out: the server keeps its own copy, and a stale final:true would close a game a coach reopened.
   let copy;try{copy=Object.fromEntries(Object.entries(JSON.parse(JSON.stringify(game))).filter(([key])=>!SERVER_OWNED.includes(key)))}catch{return}
   if(fromLoad&&Date.now()-(liveRejected.get(game.id)??-Infinity)<LIVE_REFUSAL_PAUSE_MS)return;

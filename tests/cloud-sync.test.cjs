@@ -350,6 +350,45 @@ const syncs = calls => calls.filter(c => c.url.includes('action=live_game_sync')
 const plain = value => JSON.parse(JSON.stringify(value));
 const echo = call => ({ok:true, body:{ok:true, game: {...call.body.game, updatedAt: new Date().toISOString()}}});
 
+test('a seeded Live Game stays local until its schedule row is shared', async () => {
+  const game = liveGame({scheduleId: 'pt-2026-12-12', date: '2026-12-12', opponent: 'ISMHS', events: [liveEvent(30)]});
+  const state = liveState([game]);
+  state.schedule = [{id: game.scheduleId, date: game.date, opponent: game.opponent}];
+  const values = new Map([['pt-live-pending-sync-v1', JSON.stringify([game.id])]]);
+  const {context, calls} = boot({page: 'live-game.html', state, values, respond: echo});
+  await wait(200);
+  context.window.ptCloudQueueLiveGameSave(game);
+  await wait(200);
+  assert.equal(syncs(calls).length, 0);
+  assert.deepEqual(JSON.parse(values.get('pt-live-pending-sync-v1')), []);
+  assert.equal(state.games[0].events[0].id, id(30));
+});
+
+test('a shared schedule row adopts and uploads entries from the seeded Live Game', async () => {
+  const game = liveGame({scheduleId: 'pt-2026-12-12', date: '2026-12-12', opponent: 'ISMHS', events: [liveEvent(31)]});
+  const state = liveState([game]);
+  state.schedule = [{id: game.scheduleId, date: game.date, opponent: game.opponent}];
+  const shared = {id: SCHED, date: game.date, opponent: game.opponent, time: '19:30', location: 'Away'};
+  const {calls} = boot({page: 'live-game.html', state, snapshot: {scope: 'schedule', scheduleRecords: [{payload: {schedule: [shared], games: []}}]}, respond: echo});
+  await wait(350);
+  assert.equal(state.games[0].scheduleId, SCHED);
+  assert.ok(syncs(calls).some(call => call.body.game.events.some(event => event.id === id(31))));
+});
+
+test('a shared game keeps the seeded device entries when it has a different game id', async () => {
+  const game = liveGame({scheduleId: 'pt-2026-12-12', date: '2026-12-12', opponent: 'ISMHS', events: [liveEvent(32)]});
+  const state = liveState([game]);
+  state.schedule = [{id: game.scheduleId, date: game.date, opponent: game.opponent}];
+  const shared = {id: SCHED, date: game.date, opponent: game.opponent, time: '19:30', location: 'Away'};
+  const remoteGame = {...game, id: OTHER_GAME, scheduleId: SCHED, events: [liveEvent(33)]};
+  const {calls} = boot({page: 'live-game.html', state, snapshot: {scope: 'schedule', scheduleRecords: [{payload: {schedule: [shared], games: [remoteGame]}}]}, respond: echo});
+  await wait(350);
+  assert.equal(state.games.length, 1);
+  assert.equal(state.games[0].id, OTHER_GAME);
+  assert.deepEqual(new Set(state.games[0].events.map(event => event.id)), new Set([id(32), id(33)]));
+  assert.ok(syncs(calls).some(call => call.body.game.events.some(event => event.id === id(32))));
+});
+
 test('an entry recorded while a live sync is in flight is sent without another tap', async () => {
   const state = liveState();
   const {context, calls} = boot({page: 'live-game.html', state, respond: echo, postDelay: 400});
