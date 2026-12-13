@@ -19,15 +19,15 @@ let state=normalizeState(readStoredState());
 // and matching game records never appear as separate games in either tab.
 // Seeded season rows use readable ids like pt-2026-12-04 that the server never
 // accepts. A shared (UUID) row or game for the same date and opponent replaces
-// the seeded row, and Live Game entry never offers a seeded row at all.
+// the seeded row. Until then, Live Game can record it on this device.
 window.PTScheduleGameEntries=(options={})=>{
  const liveEntry=options?.liveEntry??(typeof document!=='undefined'&&document.body?.dataset?.page==='live-game');
  const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
  const isShared=id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id||''));
  const sameGame=(a,b)=>a.date===b.date&&normalize(a.opponent)===normalize(b.opponent);
  const sharedRows=state.schedule.filter(item=>isShared(item.id)),sharedGames=state.games.filter(game=>isShared(game.scheduleId));
- const schedule=state.schedule.filter(item=>isShared(item.id)||!liveEntry&&!sharedRows.some(row=>sameGame(row,item))&&!sharedGames.some(game=>sameGame(game,item)));
- const games=liveEntry?state.games.filter(game=>!game.scheduleId||isShared(game.scheduleId)):state.games;
+ const schedule=state.schedule.filter(item=>isShared(item.id)||!sharedRows.some(row=>sameGame(row,item))&&!sharedGames.some(game=>sameGame(game,item)));
+ const games=state.games.filter(game=>!liveEntry||!game.scheduleId||isShared(game.scheduleId)||!sharedRows.some(row=>sameGame(row,game))&&!sharedGames.some(shared=>sameGame(shared,game)));
  const used=new Set(),scheduleIds=new Set(schedule.map(item=>item.id));
  const entries=schedule.map(row=>{
   const game=games.find(item=>!used.has(item.id)&&(item.scheduleId===row.id||item.id===row.id))||games.find(item=>!used.has(item.id)&&sameGame(item,row)&&(!item.scheduleId||!scheduleIds.has(item.scheduleId)));

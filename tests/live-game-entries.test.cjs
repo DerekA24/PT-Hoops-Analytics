@@ -85,7 +85,9 @@ test('the live page wires the entry editor and keeps HTML escaping on user value
 
 test('removing an opponent player leaves tombstones to the server, so a coach reassignment survives', () => {
   const live = fs.readFileSync(path.join(frontend, 'live-game.js'), 'utf8');
-  const start = live.indexOf('function removeOpponentPlayer('), body = live.slice(start, live.indexOf('\n }\n', start));
+  const start = live.indexOf('function removeOpponentPlayer('), end = /\r?\n }\r?\n/g;
+  end.lastIndex = start;
+  const body = live.slice(start, end.exec(live).index);
   assert.ok(start > 0 && body.includes('deletedOpponentPlayerIds'), 'the removal still travels as a player tombstone');
   assert.ok(!body.includes('deletedEventIds'), 'no entry tombstones from a copy that may be stale');
   assert.ok(/gameId:game\.id/.test(live), 'an entry edit names the game id the page holds now');
@@ -135,7 +137,6 @@ test('the entry list keeps keyboard focus through a sync redraw and after the ed
 test('live-game.html loads changed shared scripts under the current cache key', () => {
   const html = fs.readFileSync(path.join(frontend, '..', 'live-game.html'), 'utf8');
   const key = asset => (html.match(new RegExp(`assets/${asset.replace('.', '\\.')}\\?v=([^"]+)"`)) || [])[1];
-  for (const asset of ['profiles.js', 'app.js', 'season-schedule.js', 'live-game-entries.js', 'live-game.js', 'cloud.js', 'styles.css']) {
-    assert.equal(key(asset), 'entry-edits-1', asset);
-  }
+  for (const asset of ['profiles.js', 'app.js', 'season-schedule.js', 'live-game-entries.js', 'live-game.js', 'cloud.js', 'styles.css'])
+    assert.equal(key(asset), ['app.js', 'season-schedule.js', 'live-game.js'].includes(asset) ? 'ismhs-live-1' : 'entry-edits-1', asset);
 });

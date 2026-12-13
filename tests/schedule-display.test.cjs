@@ -8,7 +8,10 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'PT_Hub_Complete_Hando
 // schedule.js reads the shared game list that app.js defines on every page, so load that block too.
 const app = fs.readFileSync(path.join(__dirname, '..', 'PT_Hub_Complete_Handoff_2026-11-04', '01_STUDENTS', 'frontend', 'assets', 'app.js'), 'utf8');
 const entriesStart = app.indexOf('window.PTScheduleGameEntries=');
-const entriesSource = app.slice(entriesStart, app.indexOf('\n};\n', entriesStart) + 4);
+const entriesEnd = /\r?\n};\r?\n/g;
+entriesEnd.lastIndex = entriesStart;
+const entriesClose = entriesEnd.exec(app);
+const entriesSource = app.slice(entriesStart, entriesClose.index + entriesClose[0].length);
 const fixedNow = '2026-11-10T12:00:00-05:00';
 class FixedDate extends Date {
   constructor(...args) { super(...(args.length ? args : [fixedNow])); }

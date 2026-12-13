@@ -9,7 +9,10 @@ const assets = path.join(__dirname, '..', 'PT_Hub_Complete_Handoff_2026-11-04', 
 const read = name => fs.readFileSync(path.join(assets, name), 'utf8');
 const app = read('app.js'), scheduleSource = read('schedule.js'), submissions = read('coach-submissions.js');
 const entriesStart = app.indexOf('window.PTScheduleGameEntries=');
-const entriesSource = app.slice(entriesStart, app.indexOf('\n};\n', entriesStart) + 4);
+const entriesEnd = /\r?\n};\r?\n/g;
+entriesEnd.lastIndex = entriesStart;
+const entriesClose = entriesEnd.exec(app);
+const entriesSource = app.slice(entriesStart, entriesClose.index + entriesClose[0].length);
 const appLine = prefix => app.split('\n').find(line => line.startsWith(prefix));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -47,7 +50,7 @@ test('a shared row wins a tie against a seeded row with the same date, time, and
   assert.deepEqual(Array.from(entries(state), entry => entry.key), ['s:' + SHARED]);
 });
 
-test('Live Game entry never offers a seeded row or a game linked to one', () => {
+test('Live Game offers a seeded game until a shared copy replaces it', () => {
   const state = {
     schedule: [
       {id: 'pt-2026-12-12', date: '2026-12-12', time: '19:30', opponent: 'ISMHS', location: 'Away'},
@@ -59,10 +62,34 @@ test('Live Game entry never offers a seeded row or a game linked to one', () => 
     ],
   };
   const live = entries(state, {liveEntry: true});
-  assert.deepEqual(Array.from(live, entry => entry.key), ['s:' + SHARED]);
+  assert.deepEqual(Array.from(live, entry => entry.key), ['s:' + SHARED, 's:pt-2026-12-12']);
   assert.equal(live[0].game.id, SHARED_GAME);
-  assert.deepEqual(Array.from(entries(state, undefined, 'live-game'), entry => entry.key), ['s:' + SHARED]);
+  assert.equal(live[1].game.id, 'local-game');
+  assert.deepEqual(Array.from(entries(state, undefined, 'live-game'), entry => entry.key), ['s:' + SHARED, 's:pt-2026-12-12']);
   assert.equal(entries(state).length, 2);
+});
+
+test('Live Game hides a seeded game when its shared copy has a different start time', () => {
+  const state = {
+    schedule: [
+      {id: 'pt-2026-12-12', date: '2026-12-12', time: '19:30', opponent: 'ISMHS', location: 'Away'},
+      {id: SHARED, date: '2026-12-12', time: '18:00', opponent: 'ISMHS', location: 'Away'},
+    ],
+    games: [{id: 'local-game', scheduleId: 'pt-2026-12-12', date: '2026-12-12', opponent: 'ISMHS', events: []}],
+  };
+  assert.deepEqual(Array.from(entries(state, {liveEntry: true}), entry => entry.key), ['s:' + SHARED]);
+});
+
+test('a browser with an older seed marker receives missing season games', () => {
+  const source = read('season-schedule.js');
+  const values = new Map([['pt-schedule-2026-27-seed-v1', 'done']]);
+  const state = {schedule: [{id: SHARED, date: '2026-12-04', time: '19:30', opponent: 'Herron*'}], games: []};
+  const context = {state, localStorage: {getItem: key => values.get(key), setItem: (key, value) => values.set(key, value)}, save() {}};
+  context.window = context;
+  vm.runInNewContext(source, context);
+  context.seedSeasonSchedule();
+  assert.equal(state.schedule.filter(row => row.opponent === 'ISMHS').length, 1);
+  assert.equal(state.schedule.filter(row => row.opponent === 'Herron*').length, 1);
 });
 
 function element(id) {
