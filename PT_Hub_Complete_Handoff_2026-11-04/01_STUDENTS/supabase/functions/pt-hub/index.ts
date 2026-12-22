@@ -458,6 +458,12 @@ Deno.serve(async req=>{
  }
  const denied=await verifyCoach(req,network,perDevice?device.toLowerCase():"");
  if(denied)return fail(denied.error,denied.status);
+ if(req.method==="POST"&&action==="schedule_game_delete"){
+  const scheduleId=str(body.scheduleId),gameId=str(body.gameId);
+  if(scheduleId&&!uuid.test(scheduleId)||gameId&&!uuid.test(gameId)||!scheduleId&&!gameId)return fail("Invalid game removal request");
+  const {data,error}=await db.rpc("pt_hub_delete_schedule_game",{p_schedule_id:scheduleId||null,p_game_id:gameId||null});
+  return error?fail("Game could not be removed from the shared schedule",500):ok({ok:true,...asRecord(data)});
+ }
  if(req.method==="POST"&&action==="coach_code"){
   const code=str(body.code).trim();
   if(code.length<MIN_CODE_LENGTH||code.length>MAX_CODE_LENGTH)return fail("New code must be "+MIN_CODE_LENGTH+" to "+MAX_CODE_LENGTH+" characters");

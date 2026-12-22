@@ -44,7 +44,7 @@
    const live=reached&&!completed&&played&&hasScore;
    const score=!reached?'Upcoming':completed?(hasScore?`${esc(own)} – ${esc(opponent)}`:'Score not recorded'):live?`${esc(own)} – ${esc(opponent)}`:String(item.date||'')===currentDate?'Upcoming':'Result pending';
    const next=entry===nextEntry;
-   return `<article class="schedule-game" data-game-key="${esc(entry.key)}"${next?' data-next-game="true"':''}><div class="schedule-game-date"><strong>${esc(dateText(item.date))}</strong><small>${esc(timeText(item.time||game.time))}</small></div><div class="schedule-game-opponent"><span class="muted">${item.location==='Away'?'@':item.location==='Neutral'?'vs · Neutral':'vs'}</span> <strong>${esc(item.opponent||'Opponent TBD')}</strong></div><div class="schedule-game-score ${completed?'played':''}">${next&&!live?'<small class="schedule-next-tag">Next up</small>':''}<strong>${score}</strong>${completed&&hasScore?'<small>Park Tudor – Opponent</small>':live?'<small>In progress · Park Tudor – Opponent</small>':''}</div><div class="schedule-game-actions">${link?`<a class="schedule-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open Hudl</a>`:''}<button type="button" class="schedule-coach-only" data-upload-hudl="${esc(entry.key)}">${game.playerStats?.length?'Replace Hudl Stats':'Upload Hudl Stats'}</button><button type="button" class="schedule-coach-only" data-edit-game="${esc(entry.key)}">${link?'Edit':'Edit / Add Hudl Link'}</button></div></article>`;
+   return `<article class="schedule-game" data-game-key="${esc(entry.key)}"${next?' data-next-game="true"':''}><div class="schedule-game-date"><strong>${esc(dateText(item.date))}</strong><small>${esc(timeText(item.time||game.time))}</small></div><div class="schedule-game-opponent"><span class="muted">${item.location==='Away'?'@':item.location==='Neutral'?'vs · Neutral':'vs'}</span> <strong>${esc(item.opponent||'Opponent TBD')}</strong></div><div class="schedule-game-score ${completed?'played':''}">${next&&!live?'<small class="schedule-next-tag">Next up</small>':''}<strong>${score}</strong>${completed&&hasScore?'<small>Park Tudor – Opponent</small>':live?'<small>In progress · Park Tudor – Opponent</small>':''}</div><div class="schedule-game-actions">${link?`<a class="schedule-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open Hudl</a>`:''}<button type="button" class="schedule-coach-only" data-upload-hudl="${esc(entry.key)}">${game.playerStats?.length?'Replace Hudl Stats':'Upload Hudl Stats'}</button><button type="button" class="schedule-coach-only" data-edit-game="${esc(entry.key)}">${link?'Edit':'Edit / Add Hudl Link'}</button><button type="button" class="schedule-coach-only" data-remove-game="${esc(entry.key)}">Remove Game</button></div></article>`;
   }).join(''):'<div class="card"><p>No games scheduled yet. Add a game or import your schedule CSV.</p></div>';
  }
  function scoreFields(){$('scheduleScoreFields').hidden=!$('schedulePlayed').checked}
@@ -192,7 +192,25 @@
  };
  $('addScheduleGame').onclick=()=>openEditor();$('schedulePlayed').onchange=scoreFields;
  document.querySelectorAll('[data-close-dialog]').forEach(button=>button.onclick=()=>$(button.dataset.closeDialog).close());
- $('scheduleGameList').onclick=e=>{const edit=e.target.closest('[data-edit-game]'),upload=e.target.closest('[data-upload-hudl]');if(edit)openEditor(edit.dataset.editGame);if(upload)openUpload(upload.dataset.uploadHudl)};
+ $('scheduleGameList').onclick=async e=>{
+  const remove=e.target.closest('[data-remove-game]'),edit=e.target.closest('[data-edit-game]'),upload=e.target.closest('[data-upload-hudl]');
+  if(edit){openEditor(edit.dataset.editGame);return}
+  if(upload){openUpload(upload.dataset.uploadHudl);return}
+  if(!remove||!await requireCoach('Enter the coach access code to remove a game.'))return;
+  let entry=findEntry(remove.dataset.removeGame);if(!entry)return;
+  const item=entry.schedule||entry.game;
+  if(!confirm(`Remove ${item.opponent||'this game'} from the schedule, Live Game, and player/team profile totals? Its recorded Live Game events and imported stats will be deleted.`))return;
+  remove.disabled=true;
+  try{
+   if(entry.schedule&&!sharedId(entry.schedule.id))entry=promoteSeeded(entry);
+   const scheduleId=entry.schedule?.id||entry.game?.scheduleId||null,gameId=entry.game?.id||null;
+   if(typeof window.ptCloudDeleteScheduleGame!=='function')throw Error('Shared schedule service is unavailable. Reload and try again.');
+   await window.ptCloudDeleteScheduleGame({scheduleId,gameId});
+   state.schedule=state.schedule.filter(row=>row.id!==scheduleId&&row.id!==entry.schedule?.id);
+   state.games=state.games.filter(game=>game.id!==gameId&&(!scheduleId||game.scheduleId!==scheduleId));
+   save();$('schedulePageStatus').textContent=`${item.opponent||'Game'} removed from the shared schedule, Live Game, and profiles.`;
+  }catch(error){$('schedulePageStatus').textContent='Game removal failed: '+(error?.message||'try again.');remove.disabled=false}
+ };
  $('scheduleTemplate').onclick=()=>downloadText('PT_Schedule_Template.csv',csvData([['Date','Opponent','Location','Start Time','Notes']]));
  $('hudlStatsTemplate').onclick=()=>downloadText('PT_Hudl_Player_Stats_Template.csv',csvData([['Player Name','Jersey Number','GP','GS','MIN','PF','PTS','ORB','DRB','AST','TO','STL','BLK','PITP','FBP','2PM','2PA','3PM','3PA','FTM','FTA']]));
  $('schedulePageUpload').onchange=async e=>{

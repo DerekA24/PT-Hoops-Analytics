@@ -72,6 +72,7 @@
   }
   return game;
  };
+ window.ptCloudDeleteScheduleGame=async({scheduleId,gameId}={})=>request('schedule_game_delete','POST',{scheduleId:uuid.test(scheduleId||'')?scheduleId:null,gameId:uuid.test(gameId||'')?gameId:null},await token());
  window.ptCloudHasShot=(id)=>cloudShots.has(id);
  // Called after a backup import or cross-tab state swap so id changes are not mistaken for coach deletions.
  window.ptCloudResync=()=>{shotIds.clear();for(const s of state.shooting)shotIds.add(s.id);knownPlayers.clear();for(const p of state.players)knownPlayers.add(p.id);pending=pending.filter(id=>shotIds.has(id));remember()};
