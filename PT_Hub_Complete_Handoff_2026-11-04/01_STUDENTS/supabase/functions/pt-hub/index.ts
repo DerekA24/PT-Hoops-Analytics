@@ -16,7 +16,7 @@ const MIN_CODE_LENGTH=10,MAX_CODE_LENGTH=64,MAX_BATCH=100;
 // Row budgets count rows that passed validation, so garbage costs nothing shared, and they are sized for a whole roster
 // reconnecting after an outage with a 100-shot backlog each.
 // Every network address also has request ceilings charged before any work, so rotating device ids buys nothing beyond them.
-const LIMIT_GET_DEVICE=40,LIMIT_WRITE_DEVICE=120,LIMIT_GET_IP=120,LIMIT_WRITE_IP=80,LIMIT_GET_NET_CEILING=600,LIMIT_WRITE_NET_REQUESTS=1200,LIMIT_WRITE_NET_ROWS=3000,LIMIT_GLOBAL_WRITE_ROWS=6000,MAX_BODY_BYTES=512*1024;
+const LIMIT_GET_DEVICE=40,LIMIT_WRITE_DEVICE=120,LIMIT_GET_IP=120,LIMIT_WRITE_IP=80,LIMIT_GET_NET_CEILING=600,LIMIT_WRITE_NET_REQUESTS=1200,LIMIT_WRITE_NET_ROWS=3000,LIMIT_GLOBAL_WRITE_ROWS=6000,MAX_BODY_BYTES=512*1024,MAX_SCHEDULE_BODY_BYTES=1536*1024;
 // Coach code attempts are charged atomically per network address before the code is compared, so a self-declared device id
 // cannot speed up guessing and a burst of parallel guesses cannot slip past the counter. There is deliberately no shared
 // attempt budget: one would let a guesser anywhere lock the real coach out. Strength against many networks guessing at once
@@ -69,10 +69,10 @@ const ownerHash=(t:string)=>sha256("pt-hub-owner:"+t);
 const sameHash=(a:string,b:string)=>{if(a.length!==b.length)return false;let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0};
 const allow=(bucket:string,limit:number,cost=1)=>db.rpc("pt_hub_allow_request",{p_bucket:bucket,p_limit:limit,p_cost:cost}).then(r=>!r.error&&r.data===true);
 // Reads a request body up to MAX_BODY_BYTES and gives up past that, so a missing or dishonest Content-Length cannot force a large parse.
-async function readCapped(req:Request):Promise<string|null>{
+async function readCapped(req:Request,cap=MAX_BODY_BYTES):Promise<string|null>{
  if(!req.body)return "";
  const reader=req.body.getReader(),chunks:Uint8Array[]=[];let total=0;
- for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>MAX_BODY_BYTES){await reader.cancel();return null}chunks.push(value)}
+ for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>cap){await reader.cancel();return null}chunks.push(value)}
  const joined=new Uint8Array(total);let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.byteLength}
  return new TextDecoder().decode(joined);
 }
@@ -168,8 +168,10 @@ Deno.serve(async req=>{
  let body:Record<string,unknown>={},batchAction=false;
  if(write){
   if(!["POST","PATCH","DELETE"].includes(req.method))return fail("Unknown operation",404);
-  if(Number(req.headers.get("content-length")||0)>MAX_BODY_BYTES)return fail("Body too large",413);
-  const text=await readCapped(req);
+  // The whole shared schedule, every game's entries included, travels in one schedule_sync body; the database still caps the stored row at 1 MB.
+  const bodyCap=action==="schedule_sync"?MAX_SCHEDULE_BODY_BYTES:MAX_BODY_BYTES;
+  if(Number(req.headers.get("content-length")||0)>bodyCap)return fail("Body too large",413);
+  const text=await readCapped(req,bodyCap);
   if(text===null)return fail("Body too large",413);
   try{const parsed:unknown=JSON.parse(text);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))return fail("Invalid body");body=parsed as Record<string,unknown>}catch{return fail("Invalid JSON body")}
   const batch=action==="shots"?body.shots:action==="drill_results"?body.results:undefined;
